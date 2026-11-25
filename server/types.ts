@@ -32,3 +32,11 @@ export type StoredRound =
   solved: boolean;
   guesses: StoredGuess[];
 };
+
+export type WordInfo =
+{
+  word: string;
+  type: string;
+  definition: string;
+  example: string | null;
+};

@@ -1,3 +1,4 @@
+import { useWordInfo } from '../hooks/useWordInfo';
 import { useWordPicker } from '../hooks/useWordPicker';
 
 type WordPickerProps =
@@ -5,6 +6,47 @@ type WordPickerProps =
   onChoose: (word: string) => void;
   onNewRound: () => void;
 };
+
+type WordInfoViewProps =
+{
+  word: string;
+};
+
+/*
+*****************************************************************************
+*                              WordInfoView                                 *
+* ------------------------------------------------------------------------- *
+* Shows the word type, definition and example, with loading and error UI.   *
+* Returns: The info JSX so the player can read the meaning of the word.     *
+*****************************************************************************
+*/
+function WordInfoView({ word }: WordInfoViewProps)
+{
+  const { info, status, error, retry } = useWordInfo(word);
+
+  if (status === 'loading')
+  {
+    return <p role="status">Wortinfo wird geladen …</p>;
+  }
+
+  if (status === 'error' || !info)
+  {
+    return (
+      <div>
+        <p role="alert">{error}</p>
+        <button type="button" onClick={retry}>Wiederholen</button>
+      </div>
+    );
+  }
+
+  return (
+    <section aria-label="Wortinfo">
+      <p>Wortart: {info.type}</p>
+      <p>Bedeutung: {info.definition}</p>
+      {info.example && <p>Beispiel: {info.example}</p>}
+    </section>
+  );
+}
 
 /*
 *****************************************************************************
@@ -51,6 +93,7 @@ export default function WordPicker({ onChoose, onNewRound }: WordPickerProps)
     return (
       <section aria-label="Zeichenwort">
         <p>Dein Wort: {lockedWord}</p>
+        <WordInfoView key={lockedWord} word={lockedWord} />
         <button type="button" onClick={handleNewRound}>Neue Runde</button>
       </section>
     );

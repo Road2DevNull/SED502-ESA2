@@ -16,3 +16,11 @@ export type Round =
   solved: boolean;
   guesses: Guess[];
 };
+
+export type WordInfo =
+{
+  word: string;
+  type: string;
+  definition: string;
+  example: string | null;
+};
