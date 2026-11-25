@@ -1,3 +1,4 @@
+import WordPicker from '../components/WordPicker';
 import { useGuesser } from '../hooks/useGuesser';
 
 /*
@@ -10,11 +11,12 @@ import { useGuesser } from '../hooks/useGuesser';
 */
 export default function GuessPage()
 {
-  const { selectedWord, guesses, status, historyEndRef, newRound } = useGuesser();
+  const { selectedWord, guesses, status, historyEndRef, choose, newRound } = useGuesser();
 
   return (
     <section>
       <h2>Raten</h2>
+      <WordPicker onChoose={choose} onNewRound={newRound} />
       <p>{selectedWord ? `Wort: ${selectedWord}` : 'Wähle ein Wort, um zu beginnen.'}</p>
       <p>Status: {status}</p>
       <ul>
@@ -27,7 +29,6 @@ export default function GuessPage()
           </li>
         ))}
       </ul>
-      <button type="button" onClick={newRound}>Neue Runde</button>
     </section>
   );
 }

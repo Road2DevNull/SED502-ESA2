@@ -17,3 +17,18 @@ export type HealthResponse =
 {
   status: 'ok';
 };
+
+export type StoredGuess =
+{
+  guess: string;
+  explanation: string;
+  feedback?: 'close' | 'wrong' | 'accepted';
+};
+
+export type StoredRound =
+{
+  word: string;
+  startedAt: string;
+  solved: boolean;
+  guesses: StoredGuess[];
+};
