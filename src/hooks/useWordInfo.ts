@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { errorMessageFor, HttpStatusError } from '../errorMessages';
 import type { WordInfo } from '../types';
 
 const WORD_INFO_ENDPOINT = '/api/word-info';
 const LOAD_ERROR_MESSAGE = 'Die Wortinfo konnte nicht geladen werden.';
-const NOT_FOUND_MESSAGE = 'Zu diesem Wort gibt es keinen Eintrag.';
 
 export type WordInfoStatus = 'loading' | 'success' | 'error';
 
@@ -89,13 +89,7 @@ export function useWordInfo(word: string): UseWordInfo
           signal: controller.signal,
         });
 
-        if (response.status === 404)
-        {
-          setResult({ requestKey, info: null, error: NOT_FOUND_MESSAGE });
-          return;
-        }
-
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) throw new HttpStatusError(response.status);
 
         const data: unknown = await response.json();
 
@@ -103,11 +97,11 @@ export function useWordInfo(word: string): UseWordInfo
 
         setResult({ requestKey, info: data, error: null });
       }
-      catch
+      catch (error: unknown)
       {
         if (controller.signal.aborted) return;
 
-        setResult({ requestKey, info: null, error: LOAD_ERROR_MESSAGE });
+        setResult({ requestKey, info: null, error: errorMessageFor(error, LOAD_ERROR_MESSAGE) });
       }
     }
 

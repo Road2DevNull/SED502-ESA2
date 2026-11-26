@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { errorMessageFor, HttpStatusError } from '../errorMessages';
 import type { Round } from '../types';
 
 const ROUNDS_ENDPOINT = '/api/rounds';
@@ -71,7 +72,7 @@ export function useRounds(): UseRounds
     fetch(ROUNDS_ENDPOINT, { signal: controller.signal })
       .then(async (response) =>
       {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) throw new HttpStatusError(response.status);
 
         const data: unknown = await response.json();
 
@@ -89,11 +90,11 @@ export function useRounds(): UseRounds
         setRounds(loaded);
         setStatus('success');
       })
-      .catch(() =>
+      .catch((error: unknown) =>
       {
         if (controller.signal.aborted) return;
 
-        setError(LOAD_ERROR_MESSAGE);
+        setError(errorMessageFor(error, LOAD_ERROR_MESSAGE));
         setStatus('error');
       });
 
@@ -120,15 +121,15 @@ export function useRounds(): UseRounds
           body: JSON.stringify(round),
         });
 
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) throw new HttpStatusError(response.status);
 
       setRounds((current) => [...current, round]);
       setError(null);
       return true;
     }
-    catch
+    catch (error: unknown)
     {
-      setError(SAVE_ERROR_MESSAGE);
+      setError(errorMessageFor(error, SAVE_ERROR_MESSAGE));
       return false;
     }
   }, []);
