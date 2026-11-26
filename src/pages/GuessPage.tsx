@@ -1,3 +1,4 @@
+import DrawingCanvas from '../components/DrawingCanvas';
 import WordPicker from '../components/WordPicker';
 import { useGuesser } from '../hooks/useGuesser';
 
@@ -11,13 +12,14 @@ import { useGuesser } from '../hooks/useGuesser';
 */
 export default function GuessPage()
 {
-  const { selectedWord, guesses, status, historyEndRef, choose, newRound } = useGuesser();
+  const { selectedWord, guesses, status, historyEndRef, canvasKey, choose, newRound, handleDrawingChange } = useGuesser();
 
   return (
     <section>
       <h2>Raten</h2>
       <WordPicker onChoose={choose} onNewRound={newRound} />
       <p>{selectedWord ? `Wort: ${selectedWord}` : 'Wähle ein Wort, um zu beginnen.'}</p>
+      {selectedWord && <DrawingCanvas key={canvasKey} onDrawingChange={handleDrawingChange} />}
       <p>Status: {status}</p>
       <ul>
         {guesses.map((item, index) => (
