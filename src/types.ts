@@ -24,3 +24,13 @@ export type WordInfo =
   definition: string;
   example: string | null;
 };
+
+export type BrushSize = 2 | 6 | 12 | 24;
+
+export type BrushColor =
+{
+  name: string;
+  value: string;
+};
+
+export type BrushTool = 'brush' | 'eraser';
