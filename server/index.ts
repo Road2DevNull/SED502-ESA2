@@ -6,6 +6,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { createGeminiClient } from './gemini.ts';
 import type { GeminiConfig } from './gemini.ts';
 import { createGuessHandler, loadSystemPrompt } from './guessRoute.ts';
+import { createCoachHandler } from './coachRoute.ts';
 import { handleGetRounds, handlePostRound } from './roundsRoute.ts';
 import { handleGetWordInfo } from './wordInfoRoute.ts';
 import { isRecord } from './validation.ts';
@@ -92,6 +93,7 @@ function startServer(): void
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
   app.get('/api/health', handleHealth);
   app.post('/api/guess', createGuessHandler(gemini, systemPrompt));
+  app.post('/api/coach', createCoachHandler(gemini));
   app.get('/api/rounds', handleGetRounds);
   app.post('/api/rounds', handlePostRound);
   app.get('/api/word-info', handleGetWordInfo);

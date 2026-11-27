@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { validateGuessBody } from './validation.ts';
+import { parseCoachGrade, validateGuessBody } from './validation.ts';
 
 const PNG_DATA_URL = 'data:image/png;base64,iVBORw0KGgo=';
 const OVERSIZED_DATA_URL = `data:image/png;base64,${'A'.repeat(2_800_000)}`;
@@ -39,5 +39,31 @@ describe('validateGuessBody', () =>
       isValid: false,
       error: 'Die Zeichnung ist zu groß (maximal 2 MB).',
     });
+  });
+});
+
+describe('parseCoachGrade', () =>
+{
+  it('accepts a grade from 1 to 6 with strengths and tips', () =>
+  {
+    expect(parseCoachGrade('{"grade":2,"strengths":"Gute Linien.","tips":["Mehr Kontrast"]}')).toEqual({
+      grade: 2,
+      strengths: 'Gute Linien.',
+      tips: ['Mehr Kontrast'],
+    });
+  });
+
+  it('rejects grades outside 1 to 6 and non-integer grades', () =>
+  {
+    expect(parseCoachGrade('{"grade":0,"strengths":"x","tips":[]}')).toBeNull();
+    expect(parseCoachGrade('{"grade":7,"strengths":"x","tips":[]}')).toBeNull();
+    expect(parseCoachGrade('{"grade":2.5,"strengths":"x","tips":[]}')).toBeNull();
+  });
+
+  it('rejects text that is not JSON or lacks the tips array', () =>
+  {
+    expect(parseCoachGrade('Note: 2')).toBeNull();
+    expect(parseCoachGrade('{"grade":2,"strengths":"x"}')).toBeNull();
+    expect(parseCoachGrade('{"grade":2,"strengths":"x","tips":[""]}')).toBeNull();
   });
 });

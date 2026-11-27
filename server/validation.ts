@@ -1,4 +1,4 @@
-import type { GuessRequest } from './types.ts';
+import type { CoachGrade, GuessRequest } from './types.ts';
 
 const ALLOWED_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 
@@ -23,6 +23,9 @@ export type DrawingValidation = ValidDrawing | InvalidDrawing;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 
 const DATA_URL_PATTERN = /^data:(image\/[a-z]+);base64,((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)$/;
+
+const MIN_COACH_GRADE = 1;
+const MAX_COACH_GRADE = 6;
 
 const MISSING_DRAWING_MESSAGE = 'Die Anfrage braucht das Feld "drawing" mit der Zeichnung.';
 const INVALID_DRAWING_MESSAGE = 'Die Zeichnung muss ein PNG, JPEG oder WebP als Base64-Data-URL sein.';
@@ -64,6 +67,53 @@ export function validateGuessBody(body: unknown): DrawingValidation
   }
 
   return { isValid: true, mimeType, data };
+}
+
+/*
+*****************************************************************************
+*                            validateCoachBody                              *
+* ------------------------------------------------------------------------- *
+* Checks the request body of POST /api/coach; the coach takes the same      *
+* drawing as the guess endpoint.                                            *
+* Returns: The same result as validateGuessBody.                            *
+*****************************************************************************
+*/
+export function validateCoachBody(body: unknown): DrawingValidation
+{
+  return validateGuessBody(body);
+}
+
+/*
+*****************************************************************************
+*                              parseCoachGrade                              *
+* ------------------------------------------------------------------------- *
+* Parses the coach's JSON text and rejects anything outside the schema.     *
+* Returns: The grade with strengths and tips, or null when the text is not  *
+* JSON, the grade is not an integer from 1 to 6, or the fields are invalid. *
+*****************************************************************************
+*/
+export function parseCoachGrade(text: string): CoachGrade | null
+{
+  let parsed: unknown;
+
+  try
+  {
+    parsed = JSON.parse(text);
+  }
+  catch
+  {
+    return null;
+  }
+
+  if (!isRecord(parsed)) return null;
+
+  const { grade, strengths, tips } = parsed;
+
+  if (typeof grade !== 'number' || !Number.isInteger(grade) || grade < MIN_COACH_GRADE || grade > MAX_COACH_GRADE) return null;
+  if (typeof strengths !== 'string') return null;
+  if (!Array.isArray(tips) || !tips.every((tip) => typeof tip === 'string' && tip.trim().length > 0)) return null;
+
+  return { grade, strengths, tips };
 }
 
 /*

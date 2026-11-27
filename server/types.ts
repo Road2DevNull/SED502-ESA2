@@ -40,3 +40,21 @@ export type WordInfo =
   definition: string;
   example: string | null;
 };
+
+export type CoachRequest =
+{
+  drawing: string;
+};
+
+export type CoachGrade =
+{
+  grade: number;
+  strengths: string;
+  tips: string[];
+};
+
+export type CoachEvent =
+  | { type: 'text'; text: string }
+  | ({ type: 'grade' } & CoachGrade)
+  | { type: 'done' }
+  | { type: 'error'; error: string };
