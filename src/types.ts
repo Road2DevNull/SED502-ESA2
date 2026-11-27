@@ -34,3 +34,17 @@ export type BrushColor =
 };
 
 export type BrushTool = 'brush' | 'eraser';
+
+export type CoachResult =
+{
+  grade: number;
+  strengths: string;
+  tips: string[];
+};
+
+export type CoachState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'streaming'; text: string }
+  | { status: 'success'; result: CoachResult; text: string }
+  | { status: 'error'; message: string };
