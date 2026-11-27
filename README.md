@@ -1,62 +1,125 @@
-# pAIn-t
+# 🎨 pAIn-t
 
-Zeichne und lass Gemini deine Zeichnung erraten. Ein KI-Ratespiel mit Live-Vermutungen. In der Akademie bewertet der Coach eine Zeichnung und streamt sein Feedback.
+**Du zeichnest. Die KI rät!**
 
-## Technologien und APIs
+pAIn-t ist ein KI-gestütztes Zeichenspiel. Spielende zeichnen ein deutsches Wort, und Google Gemini versucht zu erraten, was gezeichnet wurde.
 
-- **Frontend:** React, TypeScript, React Router, Vite
-- **Backend:** Express (Node.js, `tsx`)
-- **KI:** Google Gemini (Modell über `GEMINI_MODEL`)
-- **Wortinfo:** öffentliche deutsche Wörterbuch-API, im Server mit Cache
+Wähle ein Wort, fang an zu zeichnen und sieh zu, wie Gemini live rät. Gib Feedback, wenn die KI nahe dran ist, lehne falsche Antworten ab oder bestätige eine richtige Vermutung.
 
-Endpunkte des Servers:
+## 🎯 Projektbeschreibung
 
-| Methode | Pfad | Zweck |
-|---|---|---|
-| GET | `/api/health` | Statusprüfung |
-| POST | `/api/guess` | Gemini rät eine Zeichnung |
-| POST | `/api/coach` | Gemini bewertet eine Zeichnung, Antwort als NDJSON-Stream |
-| GET | `/api/rounds` | gespeicherte Runden lesen |
-| POST | `/api/rounds` | Runde speichern |
-| GET | `/api/word-info` | Wortinfo mit Cache |
+pAIn-t ist eine Webanwendung mit drei Seiten:
 
-## Installation
+- **Raten** (`/`): Wähle ein deutsches Wort, sperre es, zeichne es und sieh zu, wie Gemini live rät.
+- **Verlauf** (`/history`): Durchsuche abgeschlossene Runden mit deiner Zeichnung und den Vermutungen von Gemini.
+- **Bot Ross Paint Academy** (`/academy`): Lerne, mit der Maus zu malen. Male frei, danach bewertet Gemini dein Bild und gibt Tipps.
+
+**Zielgruppe:** Menschen, die gern lockere Zeichenspiele spielen, und Einsteiger, die mit der Maus malen üben und Feedback zu ihrem Werk wollen.
+
+**Idee der Anwendung:** Die App verbindet ein Ratespiel mit einem Malkurs. Die KI ist Gegenspielerin (sie rät, was du gezeichnet hast) und Lehrerin (sie bewertet dein Bild). So unterstützt eine Technologie Spiel und Lernen.
+
+## ✨ Funktionen
+
+- 🎲 **Zufällige Wortauswahl** – Wähle aus fünf zufällig erzeugten deutschen Wörtern oder würfle neue Vorschläge.
+- 🔒 **Wort sperren** – Sperre dein gewähltes Wort für die laufende Runde.
+- 🖌️ **Zeichenfläche** – Zeichne mit Pinsel, Farben und Radierer.
+- 🤖 **KI-Rateversuche** – Google Gemini analysiert dein Bild in regelmäßigen Abständen und streamt die Antwort live (NDJSON).
+- 💬 **Interaktives Feedback** – Markiere Vermutungen als falsch, nahe dran oder richtig.
+- 🏆 **Erkennung des Gewinns** – Treffer werden automatisch erkannt, oder du bestätigst eine richtige Vermutung selbst.
+- 📜 **Rundenverlauf** – Abgeschlossene Runden mit Zeichnung und Vermutungen werden lokal gespeichert.
+- ⚙️ **Eigener Systemprompt** – Gemini wird über eine separate Textdatei gesteuert.
+
+## 🛠️ Technologien
+
+| Technologie | Zweck |
+|---|---|
+| React | Frontend |
+| TypeScript | Anwendungslogik |
+| Vite | Entwicklungs- und Build-Werkzeug |
+| HTML Canvas | Zeichenfläche |
+| Node.js + Express | Backend-API |
+| React Router | Seitennavigation (`/`, `/history`, `/academy`) |
+| Google Gemini API | KI-Bilderkennung und Feedback zur Zeichnung |
+| random-word-api (öffentliche REST-API) | Zufällige deutsche Wortvorschläge |
+| JSON-Dateien | Lokaler Rundenverlauf |
+
+## 🚀 Installation
+
+### Voraussetzungen
+
+- Node.js und npm
+- Ein Google-Gemini-API-Schlüssel
+
+### Einrichtung
+
+Repository klonen und Abhängigkeiten installieren:
 
 ```bash
+git clone https://github.com/Road2DevNull/SED502-ESA2.git
+cd SED502-ESA2
 npm install
-cp .env.example .env   # GEMINI_API_KEY und GEMINI_MODEL eintragen
-npm run dev            # Frontend (Vite)
-npm run server         # Backend (Express)
 ```
 
-Die `.env` enthält den API-Schlüssel und darf nicht committet werden. Die Datei `.env.example` zeigt, welche Variablen nötig sind:
+Kopiere `.env.example` nach `.env` im Projektstammordner und trage deine eigenen Werte ein. Committe `.env` niemals:
 
-- `GEMINI_API_KEY`: Schlüssel für die Gemini-API
-- `GEMINI_MODEL`: Name eines unterstützten Gemini-Modells
+```env
+GEMINI_API_KEY=dein_api_schluessel
+GEMINI_MODEL=dein_unterstuetztes_gemini_modell
+```
 
-Weitere Prüfungen:
+Backend starten (Port 3001, nötig für Rateversuche, Coach-Feedback und Verlauf):
 
 ```bash
-npm run lint
-npm run build
-npm run test
+npm run server
 ```
 
-## Aufgabenverteilung
+Frontend in einem zweiten Terminal starten:
 
-Das Projekt wurde von zwei Personen umgesetzt: **Road2DevNull** und **KaCey Jay**.
+```bash
+npm run dev
+```
 
-- **Road2DevNull:** Hooks aus `App.tsx`, Ordnerstruktur, React Router, Akademie-Seite mit Bewertungspanel, Anwendungsidee, README, Aufräumen des Repositorys. Commits: Com1, Com3, Com5, Com7, Com9, Com10.
-- **KaCey Jay:** externe REST-API für Wortinfo, KI-Funktion (Coach-Endpunkt, Prompt, Streaming), `.env.example`, Lint und QA. Commits: Com2, Com4, Com6, Com8.
+Öffne die von Vite angezeigte lokale URL. Rateversuche und Coach-Feedback erscheinen live, während Gemini antwortet (NDJSON-Streaming).
 
-Der Fortschritt der einzelnen Schritte steht in der Dokumentation des Projekts (Ordner `BUILD/` im Repository [KaCeyJay/pAIn-t](https://github.com/KaCeyJay/pAIn-t)).
+## 🎮 So wird gespielt
 
-## KI-Transparenz
+1. Wähle eines von fünf zufälligen deutschen Wörtern.
+2. Zeichne das gewählte Wort auf der Zeichenfläche.
+3. Gemini analysiert die Zeichnung und schlägt mögliche Antworten vor.
+4. Gib Feedback, damit Gemini seine Vermutungen verfeinert.
+5. Schließe die Runde ab, sobald Gemini die Antwort findet.
+6. Sieh dir abgeschlossene Runden im Verlauf an.
 
-| Bereich | Werkzeug | Zweck | Ergebnis |
-|---|---|---|---|
-| Spielfunktion | Google Gemini (`/api/guess`) | rät die gezeichnete Figur | Vermutungen werden live im Spiel angezeigt |
-| Akademie | Google Gemini (`/api/coach`) | bewertet die Zeichnung mit Note, Stärken und Tipps | Feedback wird als NDJSON-Stream angezeigt |
-| Entwicklung | GitHub Copilot (VS Code) | Vorschläge für Code, Tests und Dokumentation | jeder Schritt wurde mit Lint, Build und Tests geprüft und von Hand kontrolliert |
+## 🔐 Datenschutz
 
-Die KI-Ausgaben sind nicht fehlerfrei. Die Note des Coaches ist eine Einschätzung und kein verlässliches Urteil.
+- Der Gemini-API-Schlüssel wird im Backend gespeichert.
+- Zeichnungen werden zur Bildanalyse an Google Gemini gesendet.
+- Abgeschlossene Runden werden lokal als JSON-Dateien und Bilder gespeichert.
+- Lokale Daten und Umgebungsdateien dürfen nicht in Git committet werden.
+
+## 📌 Projektstatus
+
+**In Arbeit**
+
+pAIn-t ist ein experimentelles Projekt zu interaktivem KI-Spiel, visueller Erkennung und Mensch-KI-Feedback.
+
+## 👥 Aufgabenverteilung
+
+Die Gruppe besteht aus zwei Personen. Beide haben klar getrennte, erkennbare Commits in diesem Repository.
+
+| Person | Verantwortung |
+|---|---|
+| **KaCey Jay** | Ursprüngliche Anwendung (Zeichenfläche, Gemini-Raten, Feedback, Rundenverlauf, Express-Backend), externe REST-API für Wortinfos, KI-Coach-Endpunkt und Prompt, `.env.example`, Lint und QA. |
+| **Road2DevNull** | Hook-Extraktion (`useGuesser`, `useRounds`, `useWordPicker`, `useCoachGrade`), Ordnerstruktur (`components/`, `pages/`, `hooks/`), React-Router-Navigation, Bot Ross Paint Academy (Mausmalen und Bewertungspanel), README und Repository-Aufräumen. |
+
+## 🤖 KI-Einsatz
+
+| Werkzeug | Zweck | Ergebnis |
+|---|---|---|
+| Google Gemini API (Laufzeit) | Erkennt Zeichnungen und rät auf der Rateseite. Das Modell wird über `GEMINI_MODEL` gesetzt. | Funktioniert. Vermutungen erscheinen live während einer Runde. |
+| Google Gemini API (Akademie-Coach) | Bewertet Bilder der Akademie und liefert Note, Stärken und Tipps. | Funktioniert. Ende-zu-Ende gegen den echten Endpunkt `/api/coach` geprüft. Antwort wird als NDJSON gestreamt. |
+| GitHub Copilot (Entwicklungsassistent) | Half bei der Umstrukturierung von `App.tsx` in Hooks, Seiten und Komponenten, bei ESLint-Fehlern und bei Browsertests. | Jede KI-unterstützte Änderung wurde geprüft mit `npm run lint`, `npm run build` und manuellen Browsertests. |
+
+## 📄 Lizenz
+
+Noch keine Lizenz festgelegt.
