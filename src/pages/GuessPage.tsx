@@ -1,13 +1,6 @@
 import DrawingCanvas from '../components/DrawingCanvas';
 import WordPicker from '../components/WordPicker';
 import { useGuesser } from '../hooks/useGuesser';
-import type { GuessStatus } from '../types';
-
-const STATUS_LABELS: Record<GuessStatus, string> = {
-  idle: 'Bereit',
-  drawing: 'Zeichnen',
-  solved: 'Gelöst',
-};
 
 /*
 *****************************************************************************
@@ -19,16 +12,15 @@ const STATUS_LABELS: Record<GuessStatus, string> = {
 */
 export default function GuessPage()
 {
-  const { selectedWord, guesses, status, historyEndRef, canvasKey, choose, newRound, handleDrawingChange } = useGuesser();
+  const { selectedWord, guesses, historyEndRef, canvasKey, choose, newRound, handleDrawingChange } = useGuesser();
 
   return (
-    <section>
+    <section className="page">
       <h2>Raten</h2>
       <WordPicker onChoose={choose} onNewRound={newRound} />
-      <p>{selectedWord ? `Wort: ${selectedWord}` : 'Wähle ein Wort, um zu beginnen.'}</p>
+      {!selectedWord && <p>Wähle ein Wort, um zu beginnen.</p>}
       {selectedWord && <DrawingCanvas key={canvasKey} onDrawingChange={handleDrawingChange} />}
-      <p>Status: {STATUS_LABELS[status]}</p>
-      <ul>
+      <ul className="guess-history">
         {guesses.map((item, index) => (
           <li
             key={`${item.guess}-${index}`}

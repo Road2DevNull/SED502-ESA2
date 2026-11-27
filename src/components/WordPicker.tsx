@@ -26,21 +26,21 @@ function WordInfoView({ word }: WordInfoViewProps)
 
   if (status === 'loading')
   {
-    return <p role="status">Wortinfo wird geladen …</p>;
+    return <p className="word-info" role="status">Wortinfo wird geladen …</p>;
   }
 
   if (status === 'error' || !info)
   {
     return (
-      <div>
+      <div className="word-info word-info-error">
         <p role="alert">{error}</p>
-        <button type="button" onClick={retry}>Wiederholen</button>
+        <button type="button" className="secondary-button" onClick={retry}>Wiederholen</button>
       </div>
     );
   }
 
   return (
-    <section aria-label="Wortinfo">
+    <section className="word-info" aria-label="Wortinfo">
       <p>Wortart: {info.type}</p>
       <p>Bedeutung: {info.definition}</p>
       {info.example && <p>Beispiel: {info.example}</p>}
@@ -91,24 +91,37 @@ export default function WordPicker({ onChoose, onNewRound }: WordPickerProps)
   if (lockedWord)
   {
     return (
-      <section aria-label="Zeichenwort">
-        <p>Dein Wort: {lockedWord}</p>
+      <section className="word-strip word-strip-locked" aria-label="Zeichenwort">
+        <p className="locked-word">Dein Wort: {lockedWord}</p>
         <WordInfoView key={lockedWord} word={lockedWord} />
-        <button type="button" onClick={handleNewRound}>Neue Runde</button>
+        <button type="button" className="secondary-button" onClick={handleNewRound}>Neue Runde</button>
       </section>
     );
   }
 
   return (
-    <section aria-label="Zeichenwort auswählen">
-      <ul>
-        {words.map((word) => (
-          <li key={word}>
-            <button type="button" onClick={() => handleChoose(word)}>{word}</button>
-          </li>
-        ))}
-      </ul>
-      <button type="button" onClick={reroll}>Neu würfeln</button>
+    <section className="word-strip" aria-label="Zeichenwort auswählen">
+      <div className="word-strip-row">
+        <ul className="word-strip-options">
+          {words.map((word) => (
+            <li key={word}>
+              <button type="button" className="word-strip-option" onClick={() => handleChoose(word)}>{word}</button>
+            </li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          className="secondary-button word-reroll"
+          aria-label="Neue Wörter vorschlagen"
+          title="Neue Wörter vorschlagen"
+          onClick={reroll}
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <path d="M21 3v6h-6" />
+          </svg>
+        </button>
+      </div>
     </section>
   );
 }

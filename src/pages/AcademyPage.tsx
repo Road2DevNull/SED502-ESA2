@@ -14,7 +14,7 @@ export default function AcademyPage()
   const [image, setImage] = useState<string | null>(null);
 
   return (
-    <section>
+    <section className="page">
       <h2>Bot Ross Paint Academy</h2>
       <p>Übe das Malen mit der Maus: Wähle Farbe und Pinselgröße und male los.</p>
       <DrawingCanvas onDrawingChange={setImage} />

@@ -230,7 +230,7 @@ export default function DrawingCanvas({ onDrawingChange }: DrawingCanvasProps)
   }
 
   return (
-    <section aria-label="Malleinwand">
+    <section className="panel" aria-label="Malleinwand">
       {!hasContext && (
         <p role="alert">Die Malleinwand wird von diesem Browser nicht unterstützt.</p>
       )}

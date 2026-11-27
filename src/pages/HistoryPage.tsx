@@ -13,7 +13,7 @@ export default function HistoryPage()
   const { rounds, status, error } = useRounds();
 
   return (
-    <section>
+    <section className="page">
       <h2>Verlauf</h2>
       {status === 'loading' && <p role="status">Verlauf wird geladen …</p>}
       {status === 'error' && <p role="alert">{error}</p>}
@@ -21,7 +21,7 @@ export default function HistoryPage()
         <p>Noch keine Runden gespielt.</p>
       )}
       {status === 'success' && rounds.length > 0 && (
-        <ul>
+        <ul className="history-list">
           {rounds.map((round) => (
             <li key={`${round.startedAt}-${round.word}`}>
               {round.word}
