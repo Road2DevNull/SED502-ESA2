@@ -1,40 +1,52 @@
 import { useState } from 'react';
+
 import CoachPanel from '../components/CoachPanel';
 import DrawingCanvas from '../components/DrawingCanvas';
 import { useCoachGrade } from '../hooks/useCoachGrade';
+import { usePageMeta } from '../hooks/usePageMeta';
 
 /*
 *****************************************************************************
-*                               AcademyPage                                 *
+*                                AcademyPage                                *
 * ------------------------------------------------------------------------- *
-* Renders the painting academy with the mouse painting canvas and the coach.*
-* Returns: The page JSX so the route /academy shows the canvas and grading. *
+* Renders the painting academy with the canvas and the coach panel.         *
+* Returns: The page JSX so the router can show the academy route.           *
 *****************************************************************************
 */
 export default function AcademyPage()
 {
   const [image, setImage] = useState<string | null>(null);
-  const { state, requestGrade, retry } = useCoachGrade();
+  const { state, requestGrade } = useCoachGrade();
 
-  const handleRequest = (): void =>
+  usePageMeta('Bot Ross Paint Academy | pAIn-t', 'Bot Ross bewertet dein Bild und gibt dir Tipps zum Malen.');
+
+  /*
+  *****************************************************************************
+  *                            handleRequestGrade                             *
+  * ------------------------------------------------------------------------- *
+  * Asks the coach to grade the current drawing.                              *
+  * Returns: Nothing because the function triggers the request as a side      *
+  * effect.                                                                   *
+  *****************************************************************************
+  */
+  function handleRequestGrade(): void
   {
     if (image) void requestGrade(image);
-  };
+  }
 
   return (
-    <section className="page">
-      <h2>Bot Ross Paint Academy</h2>
-      <p>Übe das Malen mit der Maus: Wähle Farbe und Pinselgröße und male los.</p>
+    <section className="academy-page">
+      <div className="intro">
+        <span className="eyebrow">MALEN LERNEN MIT DER MAUS</span>
+        <h1>Bot Ross <span>Paint Academy</span></h1>
+        <p>Male drauflos, dann bewertet dich die Akademie und gibt dir Tipps.</p>
+      </div>
       <div className="workspace">
-        <div>
-          <DrawingCanvas onDrawingChange={setImage} />
-          <p role="status">{image ? 'Bild gespeichert.' : 'Die Leinwand ist leer.'}</p>
-        </div>
+        <DrawingCanvas onDrawingChange={setImage} mouseOnly />
         <CoachPanel
-          state={state}
           hasDrawing={image !== null}
-          onRequest={handleRequest}
-          onRetry={retry}
+          state={state}
+          onRequest={handleRequestGrade}
         />
       </div>
     </section>

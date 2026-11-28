@@ -3,6 +3,7 @@ import { useWordPicker } from '../hooks/useWordPicker';
 
 type WordPickerProps =
 {
+  selectedWord: string | null;
   onChoose: (word: string) => void;
   onNewRound: () => void;
 };
@@ -56,72 +57,88 @@ function WordInfoView({ word }: WordInfoViewProps)
 * Returns: The section JSX so the guess page can start and restart rounds.  *
 *****************************************************************************
 */
-export default function WordPicker({ onChoose, onNewRound }: WordPickerProps)
-{
-  const { words, lockedWord, reroll, lock, unlock } = useWordPicker();
-
-  /*
-  *****************************************************************************
-  *                              handleChoose                                 *
-  * ------------------------------------------------------------------------- *
-  * Locks the word and starts the round.                                      *
-  * Returns: Nothing because the function triggers callbacks as a side effect.*
-  *****************************************************************************
-  */
-  function handleChoose(word: string): void
+export default function WordPicker(
   {
-    lock(word);
-    onChoose(word);
-  }
+    selectedWord,
+    onChoose,
+    onNewRound,
+  }: WordPickerProps,
+)
+{
+  const { words, isLoading, error, reload } = useWordPicker();
+  const isLocked = selectedWord !== null;
+  const isInitialLoad = words.length === 0 && isLoading;
 
   /*
   *****************************************************************************
-  *                             handleNewRound                                *
+  *                              handleNewRound                               *
   * ------------------------------------------------------------------------- *
-  * Releases the word and resets the round.                                   *
-  * Returns: Nothing because the function triggers callbacks as a side effect.*
+  * Finishes the round and requests new word suggestions.                     *
+  * Returns: Nothing because the function triggers callbacks as a side        *
+  * effect.                                                                   *
   *****************************************************************************
   */
   function handleNewRound(): void
   {
-    unlock();
     onNewRound();
-  }
-
-  if (lockedWord)
-  {
-    return (
-      <section className="word-strip word-strip-locked" aria-label="Zeichenwort">
-        <p className="locked-word">Dein Wort: {lockedWord}</p>
-        <WordInfoView key={lockedWord} word={lockedWord} />
-        <button type="button" className="secondary-button" onClick={handleNewRound}>Neue Runde</button>
-      </section>
-    );
+    reload();
   }
 
   return (
     <section className="word-strip" aria-label="Zeichenwort auswählen">
-      <div className="word-strip-row">
-        <ul className="word-strip-options">
-          {words.map((word) => (
-            <li key={word}>
-              <button type="button" className="word-strip-option" onClick={() => handleChoose(word)}>{word}</button>
-            </li>
-          ))}
-        </ul>
-        <button
-          type="button"
-          className="secondary-button word-reroll"
-          aria-label="Neue Wörter vorschlagen"
-          title="Neue Wörter vorschlagen"
-          onClick={reroll}
-        >
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-            <path d="M21 3v6h-6" />
-          </svg>
-        </button>
+      <div className="word-strip-heading">
+        <span className="eyebrow">
+          {isLocked ? 'DEIN ZEICHENWORT · FIXIERT' : 'WÄHLE DEIN ZEICHENWORT'}
+        </span>
+        <span className="word-strip-status">
+          {isLocked ? '🔒 Auswahl gesperrt bis zur nächsten Runde' : 'Ein Klick startet die Runde'}
+        </span>
       </div>
+
+      <div className="word-strip-row" aria-busy={isLoading}>
+        <div className={`word-strip-options${isLocked ? ' word-strip-locked' : ''}`}>
+          {isLocked && <span className="locked-word">🔒 {selectedWord}</span>}
+          {!isLocked && isInitialLoad && (
+            <span className="word-strip-loading">Wörter werden geladen …</span>
+          )}
+          {!isLocked && words.map((word) => (
+            <button
+              type="button"
+              className="word-strip-option"
+              key={word}
+              disabled={isLoading}
+              onClick={() => onChoose(word)}
+            >
+              {word}
+            </button>
+          ))}
+        </div>
+
+        {isLocked ? (
+          <button
+            type="button"
+            className="secondary-button word-reroll"
+            onClick={handleNewRound}
+          >
+            ↻ Neue Runde
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="secondary-button word-reroll"
+            onClick={reload}
+            disabled={isLoading}
+          >
+            {isLoading ? 'Lade …' : '↻ Re-Roll'}
+          </button>
+        )}
+      </div>
+
+      {selectedWord && <WordInfoView key={selectedWord} word={selectedWord} />}
+
+      {!isLocked && error && (
+        <p className="word-strip-warning" role="status">{error}</p>
+      )}
     </section>
   );
 }

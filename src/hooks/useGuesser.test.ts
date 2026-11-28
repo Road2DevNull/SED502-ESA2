@@ -1,253 +1,275 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { errorMessageFor } from '../errorMessages';
 import { useGuesser } from './useGuesser';
 
+const CHECK_INTERVAL_MS = 4000;
 const DRAWING = 'data:image/png;base64,AAAA';
-const DRAWING_2 = 'data:image/png;base64,BBBB';
-const DRAWING_3 = 'data:image/png;base64,CCCC';
+const OTHER_DRAWING = 'data:image/png;base64,BBBB';
 
-/*
-*****************************************************************************
-*                               mockResponse                                *
-* ------------------------------------------------------------------------- *
-* Builds a minimal fetch response for the tests.                            *
-* Returns: A response-like object with the given status and JSON body.      *
-*****************************************************************************
-*/
-function mockResponse(body: unknown, status = 200): Response
+function ndjson(lines: object[]): Response
 {
-  return { ok: status >= 200 && status < 300, status, json: async () => body } as Response;
+  return new Response(lines.map((line) => `${JSON.stringify(line)}\n`).join(''), {
+    status: 200,
+    headers: { 'Content-Type': 'application/x-ndjson' },
+  });
 }
+
+function guessResponse(guess: string, explanation = ''): Response
+{
+  const lines: object[] = [{ type: 'guess', guess }];
+
+  if (explanation) lines.push({ type: 'text', text: explanation });
+
+  lines.push({ type: 'done' });
+
+  return ndjson(lines);
+}
+
+function stubApi(guessResponses: Response[], roundsSaved = true): ReturnType<typeof vi.fn>
+{
+  const queue = [...guessResponses];
+  const fetchMock = vi.fn(async (url: string) =>
+  {
+    if (url === '/api/guess') return queue.shift() ?? guessResponse('Unbekannt');
+
+    if (url === '/api/rounds')
+    {
+      return roundsSaved ? new Response(null, { status: 201 }) : Response.json({ error: 'internal_error' }, { status: 500 });
+    }
+
+    throw new Error(`Unexpected request to ${url}`);
+  });
+
+  vi.stubGlobal('fetch', fetchMock);
+
+  return fetchMock;
+}
+
+function guessCalls(fetchMock: ReturnType<typeof vi.fn>): number
+{
+  return fetchMock.mock.calls.filter(([url]) => url === '/api/guess').length;
+}
+
+async function waitUntil(condition: () => boolean): Promise<void>
+{
+  for (let attempt = 0; attempt < 200 && !condition(); attempt++)
+  {
+    await act(async () =>
+    {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
+
+async function runCheck(): Promise<void>
+{
+  act(() =>
+  {
+    vi.advanceTimersByTime(CHECK_INTERVAL_MS);
+  });
+}
+
+beforeEach(() =>
+{
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+});
 
 afterEach(() =>
 {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe('useGuesser', () =>
 {
-  it('resets the image to null on newRound', () =>
+  it('solves the round when the guess matches the word ignoring article and case', async () =>
   {
+    stubApi([guessResponse('Die giraffe', 'Treffer!')]);
+
     const { result } = renderHook(() => useGuesser());
 
     act(() => result.current.choose('Giraffe'));
     act(() => result.current.handleDrawingChange(DRAWING));
+    await runCheck();
+    await waitUntil(() => result.current.isSolved);
 
-    expect(result.current.image).toBe(DRAWING);
+    expect(result.current.isSolved).toBe(true);
+    expect(result.current.status).toBe('🎉 Richtig geraten!');
+    expect(result.current.guesses).toEqual([
+      { guess: 'Die giraffe', explanation: 'Treffer!' },
+    ]);
+  });
 
-    act(() => result.current.newRound());
+  it('keeps the round open for a wrong guess and stores the player feedback', async () =>
+  {
+    stubApi([guessResponse('Pferd')]);
 
-    expect(result.current.image).toBeNull();
+    const { result } = renderHook(() => useGuesser());
+
+    act(() => result.current.choose('Giraffe'));
+    act(() => result.current.handleDrawingChange(DRAWING));
+    await runCheck();
+    await waitUntil(() => result.current.status === 'Gemini rät weiter, sobald du weiterzeichnest.');
+
+    expect(result.current.isSolved).toBe(false);
+    expect(result.current.status).toBe('Gemini rät weiter, sobald du weiterzeichnest.');
+
+    act(() => result.current.markFeedback('wrong'));
+
+    expect(result.current.guesses[0].feedback).toBe('wrong');
+    expect(result.current.status).toBe('Nicht richtig. Gemini versucht etwas anderes …');
+  });
+
+  it('does not show the same guess twice, even with different casing', async () =>
+  {
+    const fetchMock = stubApi([guessResponse('Pferd'), guessResponse('PFERD')]);
+
+    const { result } = renderHook(() => useGuesser());
+
+    act(() => result.current.choose('Giraffe'));
+    act(() => result.current.handleDrawingChange(DRAWING));
+    await runCheck();
+    await waitUntil(() => result.current.status === 'Gemini rät weiter, sobald du weiterzeichnest.');
+
+    act(() => result.current.markFeedback('wrong'));
+    act(() => result.current.handleDrawingChange(OTHER_DRAWING));
+    await runCheck();
+    await waitUntil(() => result.current.status === 'Gemini hat einen alten Begriff wiederholt. Warte auf eine neue Zeichnungsänderung oder gib Feedback.');
+
+    expect(guessCalls(fetchMock)).toBe(2);
+    expect(result.current.guesses).toHaveLength(1);
+    expect(result.current.status).toBe('Gemini hat einen alten Begriff wiederholt. Warte auf eine neue Zeichnungsänderung oder gib Feedback.');
+  });
+
+  it('does not ask Gemini before a word is chosen', async () =>
+  {
+    const fetchMock = stubApi([]);
+
+    const { result } = renderHook(() => useGuesser());
+
+    act(() => result.current.handleDrawingChange(DRAWING));
+    await runCheck();
+
+    expect(guessCalls(fetchMock)).toBe(0);
+  });
+
+  it('keeps the first chosen word for the whole round', () =>
+  {
+    stubApi([]);
+
+    const { result } = renderHook(() => useGuesser());
+
+    act(() => result.current.choose('Giraffe'));
+    act(() => result.current.choose('Pinguin'));
+
+    expect(result.current.selectedWord).toBe('Giraffe');
+    expect(result.current.status).toBe('Zeichne los! Gemini rät nach deinem ersten Strich.');
+  });
+
+  it('reports an empty guess as no guess', async () =>
+  {
+    stubApi([ndjson([{ type: 'guess', guess: '   ' }, { type: 'done' }])]);
+
+    const { result } = renderHook(() => useGuesser());
+
+    act(() => result.current.choose('Giraffe'));
+    act(() => result.current.handleDrawingChange(DRAWING));
+    await runCheck();
+    await waitUntil(() => result.current.status === 'Noch keine Vermutung. Zeichne weiter!');
+
+    expect(result.current.guesses).toEqual([]);
+    expect(result.current.isBusy).toBe(false);
+  });
+
+  it('shows the message of a failed guess request', async () =>
+  {
+    stubApi([Response.json({ error: 'rate_limited' }, { status: 429 })]);
+
+    const { result } = renderHook(() => useGuesser());
+
+    act(() => result.current.choose('Giraffe'));
+    act(() => result.current.handleDrawingChange(DRAWING));
+    await runCheck();
+    await waitUntil(() => result.current.status === errorMessageFor('rate_limited'));
+
+    expect(result.current.status).toBe(errorMessageFor('rate_limited'));
+    expect(result.current.isBusy).toBe(false);
+    expect(result.current.guesses).toEqual([]);
+  });
+
+  it('marks the round as solved when the player accepts a guess', async () =>
+  {
+    stubApi([guessResponse('Pferd')]);
+
+    const { result } = renderHook(() => useGuesser());
+
+    act(() => result.current.choose('Giraffe'));
+    act(() => result.current.handleDrawingChange(DRAWING));
+    await runCheck();
+    await waitUntil(() => result.current.status === 'Gemini rät weiter, sobald du weiterzeichnest.');
+
+    act(() => result.current.markFeedback('accepted'));
+
+    expect(result.current.isSolved).toBe(true);
+    expect(result.current.status).toBe('🎉 Lösung manuell akzeptiert!');
+  });
+
+  it('saves the finished round and resets the canvas and word', async () =>
+  {
+    const fetchMock = stubApi([guessResponse('Pferd')]);
+
+    const { result } = renderHook(() => useGuesser());
+
+    act(() => result.current.choose('Giraffe'));
+    act(() => result.current.handleDrawingChange(DRAWING));
+    await runCheck();
+    await waitUntil(() => result.current.status === 'Gemini rät weiter, sobald du weiterzeichnest.');
+
+    await act(async () =>
+    {
+      await result.current.newRound();
+    });
+
+    const saveCall = fetchMock.mock.calls.find(([url]) => url === '/api/rounds');    const [, init] = saveCall as unknown as [string, RequestInit];
+    const body = JSON.parse(String(init.body));
+
+    expect(init.method).toBe('POST');
+    expect(body).toMatchObject({
+      word: 'Giraffe',
+      image: DRAWING,
+      guesses: [{ guess: 'Pferd' }],
+      solved: false,
+    });
     expect(result.current.selectedWord).toBeNull();
-    expect(result.current.guesses).toEqual([]);
-    expect(result.current.status).toBe('idle');
-    expect(result.current.canvasKey).toBe(1);
-  });
-
-  it('solves the round when the guess matches the word', () =>
-  {
-    const { result } = renderHook(() => useGuesser());
-
-    act(() => result.current.choose('Giraffe'));
-    act(() => result.current.addGuess('giraffe'));
-
-    expect(result.current.status).toBe('solved');
-  });
-
-  it('sends no request before a word is chosen', () =>
-  {
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-
-    const { result } = renderHook(() => useGuesser());
-
-    act(() => result.current.handleDrawingChange(DRAWING));
-
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('posts the drawing as data URL to /api/guess and stores the guess', async () =>
-  {
-    const fetchMock = vi.fn().mockResolvedValue(mockResponse({ guess: 'Katze' }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const { result } = renderHook(() => useGuesser());
-
-    act(() => result.current.choose('Giraffe'));
-    act(() => result.current.handleDrawingChange(DRAWING));
-
-    await waitFor(() => expect(result.current.guesses).toHaveLength(1));
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/guess');
-    expect(fetchMock.mock.calls[0][1].method).toBe('POST');
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({ drawing: DRAWING });
-    expect(result.current.guesses[0].guess).toBe('Katze');
-    expect(result.current.status).toBe('drawing');
-    expect(result.current.isBusy).toBe(false);
-  });
-
-  it('sends a drawing made before the word was chosen once the word is chosen', async () =>
-  {
-    const fetchMock = vi.fn().mockResolvedValue(mockResponse({ guess: 'Katze' }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const { result } = renderHook(() => useGuesser());
-
-    act(() => result.current.handleDrawingChange(DRAWING));
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    act(() => result.current.choose('Giraffe'));
-
-    await waitFor(() => expect(result.current.guesses).toHaveLength(1));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('never runs requests in parallel and sends only the newest drawing afterwards', async () =>
-  {
-    let resolveFirst: (value: Response) => void = () => undefined;
-    const fetchMock = vi.fn()
-      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveFirst = resolve; }))
-      .mockResolvedValue(mockResponse({ guess: 'Hund' }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const { result } = renderHook(() => useGuesser());
-
-    act(() => result.current.choose('Giraffe'));
-    act(() => result.current.handleDrawingChange(DRAWING));
-    act(() => result.current.handleDrawingChange(DRAWING_2));
-    act(() => result.current.handleDrawingChange(DRAWING_3));
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(result.current.isBusy).toBe(true);
-
-    await act(async () => resolveFirst(mockResponse({ guess: 'Katze' })));
-
-    await waitFor(() => expect(result.current.guesses).toHaveLength(2));
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(fetchMock.mock.calls[1][1].body as string)).toEqual({ drawing: DRAWING_3 });
-    expect(result.current.guesses.map((item) => item.guess)).toEqual(['Katze', 'Hund']);
-  });
-
-  it('does not send the same drawing twice', async () =>
-  {
-    const fetchMock = vi.fn().mockResolvedValue(mockResponse({ guess: 'Katze' }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const { result } = renderHook(() => useGuesser());
-
-    act(() => result.current.choose('Giraffe'));
-    act(() => result.current.handleDrawingChange(DRAWING));
-    await waitFor(() => expect(result.current.isBusy).toBe(false));
-    act(() => result.current.handleDrawingChange(DRAWING));
-    await waitFor(() => expect(result.current.isBusy).toBe(false));
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('solves the round when Gemini guesses the word and stops asking', async () =>
-  {
-    const fetchMock = vi.fn().mockResolvedValue(mockResponse({ guess: 'Die Giraffe' }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const { result } = renderHook(() => useGuesser());
-
-    act(() => result.current.choose('Giraffe'));
-    act(() => result.current.handleDrawingChange(DRAWING));
-
-    await waitFor(() => expect(result.current.status).toBe('solved'));
-
-    act(() => result.current.handleDrawingChange(DRAWING_2));
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows the German message of an HTTP error and retries after the next stroke', async () =>
-  {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(mockResponse({ error: 'x' }, 502))
-      .mockResolvedValueOnce(mockResponse({ guess: 'Katze' }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const { result } = renderHook(() => useGuesser());
-
-    act(() => result.current.choose('Giraffe'));
-    act(() => result.current.handleDrawingChange(DRAWING));
-
-    await waitFor(() => expect(result.current.error).toBe(
-      'Ein externer Dienst ist gerade nicht erreichbar. Bitte versuche es erneut.',
-    ));
-    expect(result.current.guesses).toEqual([]);
-    expect(result.current.isBusy).toBe(false);
-
-    act(() => result.current.handleDrawingChange(DRAWING));
-
-    await waitFor(() => expect(result.current.guesses).toHaveLength(1));
-    expect(result.current.error).toBeNull();
-  });
-
-  it('uses a fallback message for network errors', async () =>
-  {
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
-
-    const { result } = renderHook(() => useGuesser());
-
-    act(() => result.current.choose('Giraffe'));
-    act(() => result.current.handleDrawingChange(DRAWING));
-
-    await waitFor(() => expect(result.current.error).toContain('Gemini konnte die Zeichnung'));
-  });
-
-  it('discards the answer of a running request on newRound', async () =>
-  {
-    let resolveFirst: (value: Response) => void = () => undefined;
-    const fetchMock = vi.fn()
-      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveFirst = resolve; }))
-      .mockResolvedValue(mockResponse({ guess: 'Hund' }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const { result } = renderHook(() => useGuesser());
-
-    act(() => result.current.choose('Giraffe'));
-    act(() => result.current.handleDrawingChange(DRAWING));
-    const signal = (fetchMock.mock.calls[0][1] as RequestInit).signal as AbortSignal;
-
-    act(() => result.current.newRound());
-
-    expect(signal.aborted).toBe(true);
-    expect(result.current.isBusy).toBe(false);
-
-    await act(async () => resolveFirst(mockResponse({ guess: 'Katze' })));
-
-    expect(result.current.guesses).toEqual([]);
-    expect(result.current.error).toBeNull();
-
-    // The next round starts clean and may send the same picture again.
-    act(() => result.current.choose('Haus'));
-    act(() => result.current.handleDrawingChange(DRAWING));
-
-    await waitFor(() => expect(result.current.guesses.map((item) => item.guess)).toEqual(['Hund']));
-  });
-
-  it('cancels the running request when the canvas is cleared', async () =>
-  {
-    const fetchMock = vi.fn().mockImplementation(() => new Promise<Response>(() => undefined));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const { result } = renderHook(() => useGuesser());
-
-    act(() => result.current.choose('Giraffe'));
-    act(() => result.current.handleDrawingChange(DRAWING));
-    const signal = (fetchMock.mock.calls[0][1] as RequestInit).signal as AbortSignal;
-
-    act(() => result.current.handleDrawingChange(null));
-
-    expect(signal.aborted).toBe(true);
-    expect(result.current.isBusy).toBe(false);
     expect(result.current.image).toBeNull();
+    expect(result.current.guesses).toEqual([]);
+    expect(result.current.canvasKey).toBe(1);
+    expect(result.current.status).toBe('Wähle ein neues Wort.');
+    expect(result.current.saveError).toBeNull();
+  });
+
+  it('keeps the round when saving it fails', async () =>
+  {
+    stubApi([guessResponse('Pferd')], false);
+
+    const { result } = renderHook(() => useGuesser());
+
+    act(() => result.current.choose('Giraffe'));
+    act(() => result.current.handleDrawingChange(DRAWING));
+    await runCheck();
+    await waitUntil(() => result.current.status === 'Gemini rät weiter, sobald du weiterzeichnest.');
+
+    await act(async () =>
+    {
+      await result.current.newRound();
+    });
+
+    expect(result.current.saveError).toBe('Speichern fehlgeschlagen.');
+    expect(result.current.selectedWord).toBe('Giraffe');
+    expect(result.current.guesses).toHaveLength(1);
+    expect(result.current.canvasKey).toBe(0);
   });
 });

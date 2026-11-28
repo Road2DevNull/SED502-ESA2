@@ -1,152 +1,143 @@
-import { readFile } from 'node:fs/promises';
-
+import { GoogleGenAI } from '@google/genai';
 import type { Request, Response } from 'express';
 
-import type { GeminiConfig } from './gemini.ts';
-import { parseCoachGrade, validateCoachBody } from './validation.ts';
-import type { DrawingValidation, ValidDrawing } from './validation.ts';
-import type { CoachEvent, ErrorResponse } from './types.ts';
+import {
+  classifyUpstreamError,
+  COACH_PROMPT_PATH,
+  failStream,
+  finishStream,
+  GERMAN_OUTPUT_RULE,
+  getApiKey,
+  getModelName,
+  loadPrompt,
+  readHeaderLine,
+  sendJsonError,
+  startStream,
+  textChunks,
+  toInlinePart,
+  writeEvent,
+} from './gemini.ts';
+import { isRecord, isValidCanvasImage } from './validation.ts';
 
-const COACH_PROMPT_URL = new URL('./coach-prompt.txt', import.meta.url);
-const COACH_QUESTION = 'Bewerte diese Zeichnung eines Schülers.';
-const NDJSON_CONTENT_TYPE = 'application/x-ndjson';
-const UNAVAILABLE_MESSAGE = 'Der KI-Dienst ist gerade nicht erreichbar. Bitte versuche es erneut.';
-const INVALID_RESULT_MESSAGE = 'Die KI hat keine gültige Bewertung geliefert. Bitte versuche es erneut.';
+const COACH_TEMPERATURE = 0.4;
+const COACH_MAX_OUTPUT_TOKENS = 400;
+const MIN_GRADE = 1;
+const MAX_GRADE = 6;
+const NOTE_LINE_PATTERN = /^NOTE:\s*(\d)$/i;
+
+type CoachRequest =
+{
+  image: string;
+};
 
 /*
 *****************************************************************************
-*                             loadCoachPrompt                               *
+*                               parseNoteLine                               *
 * ------------------------------------------------------------------------- *
-* Reads the coach prompt on every request, so edits apply without restart.  *
-* Returns: The trimmed prompt text.                                         *
+* Reads the NOTE line that Bot Ross sends before the feedback text.         *
+* Returns: The grade from 1 to 6, or null when the line is not valid.       *
 *****************************************************************************
 */
-async function loadCoachPrompt(): Promise<string>
+function parseNoteLine(line: string): number | null
 {
-  return (await readFile(COACH_PROMPT_URL, 'utf8')).trim();
+  const match = NOTE_LINE_PATTERN.exec(line.trim());
+
+  if (!match) return null;
+
+  const grade = Number(match[1]);
+
+  return grade >= MIN_GRADE && grade <= MAX_GRADE ? grade : null;
 }
 
 /*
 *****************************************************************************
-*                              startCoachStream                             *
+*                             parseCoachRequest                             *
 * ------------------------------------------------------------------------- *
-* Asks Gemini for the grade and returns its text stream.                    *
-* Returns: The stream of text chunks, which fails before any output is sent.*
+* Validates the body of POST /api/coach.                                    *
+* Returns: The validated request or null when any field is invalid.         *
 *****************************************************************************
 */
-async function startCoachStream(gemini: GeminiConfig, drawing: ValidDrawing, signal: AbortSignal)
+function parseCoachRequest(body: unknown): CoachRequest | null
 {
-  const systemInstruction = await loadCoachPrompt();
+  if (!isRecord(body)) return null;
 
-  return gemini.client.models.generateContentStream({
-    model: gemini.model,
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          { inlineData: { mimeType: drawing.mimeType, data: drawing.data } },
-          { text: COACH_QUESTION },
-        ],
-      },
-    ],
-    config: {
-      systemInstruction,
-      responseMimeType: 'application/json',
-      abortSignal: signal,
-    },
-  });
+  const { image } = body;
+
+  if (!isValidCanvasImage(image)) return null;
+
+  return { image };
 }
 
 /*
 *****************************************************************************
-*                               writeEvent                                  *
+*                            handleCoachRequest                             *
 * ------------------------------------------------------------------------- *
-* Writes one NDJSON line to the response so the client gets it right away.  *
-* Returns: Nothing because the function writes to the response as a side    *
-* effect.                                                                   *
+* Handles POST /api/coach. The grade is sent first and the feedback streams *
+* afterwards.                                                               *
+* Returns: Nothing because the result is sent through the response object.  *
 *****************************************************************************
 */
-function writeEvent(response: Response, event: CoachEvent): void
+export async function handleCoachRequest(req: Request, res: Response): Promise<void>
 {
-  response.write(`${JSON.stringify(event)}\n`);
-}
+  const apiKey = getApiKey();
 
-/*
-*****************************************************************************
-*                            createCoachHandler                             *
-* ------------------------------------------------------------------------- *
-* Creates the POST /api/coach handler. It streams the coach text as NDJSON, *
-* then sends the validated grade and done. Errors before the stream starts  *
-* are JSON; errors during the stream are sent as an error event.            *
-* Returns: An Express handler for the coach endpoint.                       *
-*****************************************************************************
-*/
-export function createCoachHandler(gemini: GeminiConfig)
-{
-  return async (request: Request, response: Response<ErrorResponse>): Promise<void> =>
+  if (!apiKey)
   {
-    const validation: DrawingValidation = validateCoachBody(request.body);
+    sendJsonError(res, 500, 'missing_api_key');
+    return;
+  }
 
-    if (!validation.isValid)
-    {
-      response.status(400).json({ error: validation.error });
-      return;
-    }
+  const request = parseCoachRequest(req.body);
 
-    const controller = new AbortController();
-    response.on('close', () => controller.abort());
+  if (!request)
+  {
+    sendJsonError(res, 400, 'invalid_request');
+    return;
+  }
 
-    let stream: Awaited<ReturnType<typeof startCoachStream>>;
+  const controller = new AbortController();
 
-    try
-    {
-      stream = await startCoachStream(gemini, validation, controller.signal);
-    }
-    catch (error: unknown)
-    {
-      console.error('Gemini coach request failed:', error instanceof Error ? error.message : 'unbekannter Fehler');
-      response.status(502).json({ error: UNAVAILABLE_MESSAGE });
-      return;
-    }
+  res.on('close', () => controller.abort());
 
-    response.status(200);
-    response.type(NDJSON_CONTENT_TYPE);
-    response.flushHeaders();
-
-    try
-    {
-      let fullText = '';
-
-      for await (const chunk of stream)
+  try
+  {
+    const systemInstruction = `${await loadPrompt(COACH_PROMPT_PATH)}${GERMAN_OUTPUT_RULE}`;
+    const ai = new GoogleGenAI({ apiKey });
+    const stream = await ai.models.generateContentStream(
       {
-        const text = chunk.text ?? '';
+        model: getModelName(),
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: 'Bewerte diese Zeichnung eines Schülers.' },
+              toInlinePart(request.image),
+            ],
+          },
+        ],
+        config:
+        {
+          systemInstruction,
+          temperature: COACH_TEMPERATURE,
+          maxOutputTokens: COACH_MAX_OUTPUT_TOKENS,
+          abortSignal: controller.signal,
+        },
+      },
+    );
+    const chunks = textChunks(stream);
+    const header = await readHeaderLine(chunks, parseNoteLine);
 
-        if (!text) continue;
+    if (!header) throw new Error('Gemini-Antwort ohne Note');
 
-        fullText += text;
-        writeEvent(response, { type: 'text', text });
-      }
+    startStream(res);
+    writeEvent(res, { type: 'grade', grade: header.header });
+    await finishStream(res, chunks, header.rest);
+  }
+  catch (error)
+  {
+    if (controller.signal.aborted) return;
 
-      const result = parseCoachGrade(fullText);
-
-      if (result)
-      {
-        writeEvent(response, { type: 'grade', ...result });
-        writeEvent(response, { type: 'done' });
-      }
-      else
-      {
-        writeEvent(response, { type: 'error', error: INVALID_RESULT_MESSAGE });
-      }
-    }
-    catch (error: unknown)
-    {
-      if (controller.signal.aborted) return;
-
-      console.error('Gemini coach stream failed:', error instanceof Error ? error.message : 'unbekannter Fehler');
-      writeEvent(response, { type: 'error', error: UNAVAILABLE_MESSAGE });
-    }
-
-    response.end();
-  };
+    console.error('Gemini-Fehler (Coach):', error);
+    failStream(res, classifyUpstreamError(error));
+  }
 }

@@ -1,44 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { COACH_FALLBACK_MESSAGE, INCOMPLETE_STREAM_MESSAGE, readCoachStream, StreamFailure } from '../streamEvents';
-import type { CoachResult, CoachState } from '../types';
+import { ApiFailure, failureCode } from '../apiUtils';
+import { errorMessageFor } from '../errorMessages';
+import { requestStream } from '../streamEvents';
+import type { CoachState } from '../types';
 
 const COACH_ENDPOINT = '/api/coach';
-
-export type UseCoachGrade =
-{
-  state: CoachState;
-  requestGrade: (drawing: string) => Promise<void>;
-  retry: () => void;
-};
-
-/*
-*****************************************************************************
-*                                messageFor                                 *
-* ------------------------------------------------------------------------- *
-* Picks the message that is shown to the player for a failed grading.       *
-* Returns: The German message of a stream failure, or the fallback.         *
-*****************************************************************************
-*/
-function messageFor(error: unknown): string
-{
-  return error instanceof StreamFailure ? error.message : COACH_FALLBACK_MESSAGE;
-}
 
 /*
 *****************************************************************************
 *                               useCoachGrade                               *
 * ------------------------------------------------------------------------- *
 * Manages the request state of the academy coach grading.                   *
-* Returns: The current state, a function that starts the grading and a      *
-* retry that sends the last drawing again.                                  *
+* Returns: The current state and a function that starts the grading so the  *
+* academy page can render and trigger it.                                   *
 *****************************************************************************
 */
-export function useCoachGrade(): UseCoachGrade
+export function useCoachGrade()
 {
   const [state, setState] = useState<CoachState>({ status: 'idle' });
   const abortRef = useRef<AbortController | null>(null);
-  const drawingRef = useRef<string | null>(null);
 
   useEffect(() =>
   {
@@ -54,61 +35,49 @@ export function useCoachGrade(): UseCoachGrade
   * side effect.                                                              *
   *****************************************************************************
   */
-  const requestGrade = useCallback(async (drawing: string): Promise<void> =>
+  const requestGrade = useCallback(async (image: string): Promise<void> =>
   {
     abortRef.current?.abort();
 
     const controller = new AbortController();
-
     abortRef.current = controller;
-    drawingRef.current = drawing;
     setState({ status: 'loading' });
 
+    let grade: number | null = null;
     let text = '';
-    let result: CoachResult | null = null;
 
     try
     {
-      for await (const event of readCoachStream(COACH_ENDPOINT, { drawing }, controller.signal))
+      const events = requestStream(COACH_ENDPOINT, { image }, controller.signal);
+
+      for await (const event of events)
       {
-        if (event.type === 'text')
+        if (event.type === 'grade')
         {
-          text += event.text;
-          setState({ status: 'streaming', text });
+          grade = event.grade;
+          setState({ status: 'streaming', grade, text });
         }
-        else if (event.type === 'grade')
+        else if (event.type === 'text')
         {
-          result = { grade: event.grade, strengths: event.strengths, tips: event.tips };
+          if (grade === null) throw new ApiFailure('invalid_stream');
+
+          text += event.text;
+          setState({ status: 'streaming', grade, text });
         }
       }
 
       if (controller.signal.aborted) return;
-      if (!result) throw new StreamFailure(INCOMPLETE_STREAM_MESSAGE);
+      if (grade === null) throw new ApiFailure('stream_incomplete');
 
-      setState({ status: 'success', result, text });
+      setState({ status: 'success', grade, text });
     }
-    catch (error: unknown)
+    catch (error)
     {
       if (controller.signal.aborted) return;
 
-      setState({ status: 'error', message: messageFor(error) });
+      setState({ status: 'error', message: errorMessageFor(failureCode(error)) });
     }
   }, []);
 
-  /*
-  *****************************************************************************
-  *                                   retry                                   *
-  * ------------------------------------------------------------------------- *
-  * Sends the last drawing to the coach endpoint again.                       *
-  * Returns: Nothing because the request updates the hook state.              *
-  *****************************************************************************
-  */
-  const retry = useCallback((): void =>
-  {
-    const drawing = drawingRef.current;
-
-    if (drawing) void requestGrade(drawing);
-  }, [requestGrade]);
-
-  return { state, requestGrade, retry };
+  return { state, requestGrade };
 }

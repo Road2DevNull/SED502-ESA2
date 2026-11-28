@@ -1,87 +1,119 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useWordPicker } from './useWordPicker';
 
-import { pickRandomWords, useWordPicker, WORD_COUNT } from './useWordPicker';
+const API_WORDS = ['Apfel', 'Birne', 'Kirsche', 'Dattel', 'Feige'];
+
+function stubWordApi(response: () => Promise<Response>): ReturnType<typeof vi.fn>
+{
+  const fetchMock = vi.fn(response);
+
+  vi.stubGlobal('fetch', fetchMock);
+
+  return fetchMock;
+}
+
+beforeEach(() =>
+{
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+});
 
 afterEach(() =>
 {
-  cleanup();
-});
-
-describe('pickRandomWords', () =>
-{
-  it('returns five distinct words', () =>
-  {
-    const words = pickRandomWords();
-
-    expect(words).toHaveLength(WORD_COUNT);
-    expect(new Set(words).size).toBe(WORD_COUNT);
-  });
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('useWordPicker', () =>
 {
-  it('offers five words at the start without a locked word', () =>
+  it('offers the five words from the word API', async () =>
   {
+    stubWordApi(async () => Response.json(API_WORDS));
+
     const { result } = renderHook(() => useWordPicker());
 
-    expect(result.current.words).toHaveLength(WORD_COUNT);
-    expect(result.current.lockedWord).toBeNull();
+    expect(result.current.isLoading).toBe(true);
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.words).toEqual(API_WORDS);
+    expect(result.current.error).toBeNull();
   });
 
-  it('locks an offered word', () =>
+  it('trims the words returned by the API', async () =>
   {
+    stubWordApi(async () => Response.json(['  Apfel ', 'Birne', 'Kirsche', 'Dattel', 'Feige ']));
+
     const { result } = renderHook(() => useWordPicker());
-    const [firstWord] = result.current.words;
 
-    act(() => result.current.lock(firstWord));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-    expect(result.current.lockedWord).toBe(firstWord);
+    expect(result.current.words).toEqual(API_WORDS);
   });
 
-  it('ignores a word that was not offered', () =>
+  it.each([
+    ['a failed HTTP response', async () => new Response('', { status: 503 })],
+    ['a network error', async () =>
+    {
+      throw new TypeError('Failed to fetch');
+    }],
+    ['a list with four words', async () => Response.json(API_WORDS.slice(0, 4))],
+    ['a list with an empty word', async () => Response.json(['Apfel', ' ', 'Birne', 'Kirsche', 'Dattel'])],
+    ['a list with a case-insensitive duplicate', async () => Response.json(['Apfel', 'APFEL', 'Birne', 'Kirsche', 'Dattel'])],
+  ])('falls back to a local word set for %s', async (_label, response) =>
   {
+    stubWordApi(response);
+
     const { result } = renderHook(() => useWordPicker());
 
-    act(() => result.current.lock('Nicht im Angebot'));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-    expect(result.current.lockedWord).toBeNull();
+    expect(result.current.words).toHaveLength(5);
+    expect(new Set(result.current.words).size).toBe(5);
+    expect(result.current.words).not.toEqual(API_WORDS);
+    expect(result.current.error).toBe('Wort-API nicht erreichbar: Ersatzwörter geladen.');
   });
 
-  it('does not re-roll or change the word while locked', () =>
+  it('requests a new list when reload is called', async () =>
   {
+    const fetchMock = stubWordApi(async () => Response.json(API_WORDS));
+
     const { result } = renderHook(() => useWordPicker());
-    const [firstWord, secondWord] = result.current.words;
-    const wordsBefore = result.current.words;
 
-    act(() => result.current.lock(firstWord));
-    act(() => result.current.lock(secondWord));
-    act(() => result.current.reroll());
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-    expect(result.current.lockedWord).toBe(firstWord);
-    expect(result.current.words).toBe(wordsBefore);
+    const nextWords = ['Anker', 'Brille', 'Mond', 'Stern', 'Tasse'];
+
+    fetchMock.mockImplementationOnce(async () => Response.json(nextWords));
+
+    act(() => result.current.reload());
+
+    expect(result.current.isLoading).toBe(true);
+    expect(result.current.error).toBeNull();
+
+    await waitFor(() => expect(result.current.words).toEqual(nextWords));
+
+    expect(result.current.isLoading).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('re-rolls to a new list of five words', () =>
+  it('uses a different fallback set when a reload fails again', async () =>
   {
-    const { result } = renderHook(() => useWordPicker());
-    const wordsBefore = result.current.words;
+    stubWordApi(async () => Response.json(API_WORDS.slice(0, 2)));
 
-    act(() => result.current.reroll());
-
-    expect(result.current.words).not.toBe(wordsBefore);
-    expect(result.current.words).toHaveLength(WORD_COUNT);
-  });
-
-  it('unlocks and offers new words', () =>
-  {
     const { result } = renderHook(() => useWordPicker());
 
-    act(() => result.current.lock(result.current.words[0]));
-    act(() => result.current.unlock());
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-    expect(result.current.lockedWord).toBeNull();
-    expect(result.current.words).toHaveLength(WORD_COUNT);
+    const firstFallback = result.current.words;
+
+    act(() => result.current.reload());
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.words).toHaveLength(5);
+    expect(result.current.words).not.toEqual(firstFallback);
+    expect(result.current.error).toBe('Wort-API nicht erreichbar: Ersatzwörter geladen.');
   });
 });

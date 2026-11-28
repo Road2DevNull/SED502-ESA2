@@ -1,114 +1,189 @@
-import { readFileSync } from 'node:fs';
-
+import { GoogleGenAI } from '@google/genai';
 import type { Request, Response } from 'express';
 
-import type { GeminiConfig } from './gemini.ts';
-import { validateGuessBody } from './validation.ts';
-import type { DrawingValidation, ValidDrawing } from './validation.ts';
-import type { ErrorResponse, GuessResponse } from './types.ts';
+import {
+  classifyUpstreamError,
+  failStream,
+  finishStream,
+  GERMAN_OUTPUT_RULE,
+  getApiKey,
+  getModelName,
+  GUESS_PROMPT_PATH,
+  loadPrompt,
+  readHeaderLine,
+  sendJsonError,
+  startStream,
+  textChunks,
+  toInlinePart,
+  writeEvent,
+} from './gemini.ts';
+import type { HistoryEntry } from './types.ts';
+import { isRecord, isValidCanvasImage, MAX_GUESS_LENGTH, parseHistory } from './validation.ts';
 
-const SYSTEM_PROMPT_URL = new URL('./system-prompt.txt', import.meta.url);
-const GUESS_QUESTION = 'Welches deutsche Wort ist auf diesem Bild gezeichnet?';
-const MAX_GUESS_LENGTH = 60;
-const EMPTY_GUESS_MESSAGE = 'Die KI hat kein Wort erkannt. Bitte versuche es erneut.';
-const UNAVAILABLE_MESSAGE = 'Der KI-Dienst ist gerade nicht erreichbar. Bitte versuche es erneut.';
+const GUESS_TEMPERATURE = 0.5;
+const GUESS_MAX_OUTPUT_TOKENS = 180;
+const GUESS_LINE_PATTERN = /^GUESS:\s*(.+)$/i;
+const NON_ALPHANUMERIC_PATTERN = /[^\p{L}\p{N}]/gu;
+
+type GuessRequest =
+{
+  image: string;
+  history: HistoryEntry[];
+};
 
 /*
 *****************************************************************************
-*                            loadSystemPrompt                               *
+*                               normalizeWord                               *
 * ------------------------------------------------------------------------- *
-* Reads the system prompt that tells Gemini how to guess the drawing.       *
-* Returns: The trimmed prompt text so it can be sent with every request.    *
+* Normalizes a word so guesses can be compared without case or punctuation. *
+* Returns: The lowercase word with only letters and digits.                 *
 *****************************************************************************
 */
-export function loadSystemPrompt(): string
+function normalizeWord(word: string): string
 {
-  return readFileSync(SYSTEM_PROMPT_URL, 'utf8').trim();
+  return word.toLocaleLowerCase('de').normalize('NFKC').replace(NON_ALPHANUMERIC_PATTERN, '');
 }
 
 /*
 *****************************************************************************
-*                           createGuessHandler                              *
+*                               parseGuessLine                              *
 * ------------------------------------------------------------------------- *
-* Creates the POST /api/guess handler that asks Gemini to guess a drawing.  *
-* Returns: An Express handler that answers { guess } on success, 400 for    *
-* invalid input and 502 when Gemini fails, without exposing upstream errors.*
+* Reads the GUESS line that Gemini sends before the explanation.            *
+* Returns: The guess, or null when the line does not contain one.           *
 *****************************************************************************
 */
-export function createGuessHandler(gemini: GeminiConfig, systemPrompt: string)
+function parseGuessLine(line: string): string | null
 {
-  return async (request: Request, response: Response<GuessResponse | ErrorResponse>): Promise<void> =>
-  {
-    const validation: DrawingValidation = validateGuessBody(request.body);
+  const guess = GUESS_LINE_PATTERN.exec(line.trim())?.[1]?.trim() ?? '';
 
-    if (!validation.isValid)
+  return guess ? guess.slice(0, MAX_GUESS_LENGTH) : null;
+}
+
+/*
+*****************************************************************************
+*                             parseGuessRequest                             *
+* ------------------------------------------------------------------------- *
+* Validates the body of POST /api/guess.                                    *
+* Returns: The validated request or null when any field is invalid.         *
+*****************************************************************************
+*/
+function parseGuessRequest(body: unknown): GuessRequest | null
+{
+  if (!isRecord(body)) return null;
+
+  const { image } = body;
+  const history = parseHistory(body.history);
+
+  if (!isValidCanvasImage(image) || !history) return null;
+
+  return { image, history };
+}
+
+/*
+*****************************************************************************
+*                            buildHistoryText                               *
+* ------------------------------------------------------------------------- *
+* Lists the earlier guesses and their feedback for the Gemini prompt.       *
+* Returns: A text block that tells Gemini which terms to avoid.             *
+*****************************************************************************
+*/
+function buildHistoryText(history: HistoryEntry[]): string
+{
+  if (!history.length) return '';
+
+  const lines = history.map((item) =>
+  {
+    const note = item.feedback === 'close'
+      ? ' (richtige Spur, aber nicht die Lösung)'
+      : item.feedback === 'wrong'
+        ? ' (falsch, bitte eine andere Richtung versuchen)'
+        : '';
+
+    return `- ${JSON.stringify(item.guess)}${note}`;
+  });
+
+  return `\nBisherige Vermutungen (nicht wiederholen):\n${lines.join('\n')}`;
+}
+
+/*
+*****************************************************************************
+*                             handleGuessRequest                            *
+* ------------------------------------------------------------------------- *
+* Handles POST /api/guess. The guess is checked for repeats before the      *
+* explanation streams, so a repeated guess still gets a plain 409 answer.   *
+* Returns: Nothing because the result is sent through the response object.  *
+*****************************************************************************
+*/
+export async function handleGuessRequest(req: Request, res: Response): Promise<void>
+{
+  const apiKey = getApiKey();
+
+  if (!apiKey)
+  {
+    sendJsonError(res, 500, 'missing_api_key');
+    return;
+  }
+
+  const request = parseGuessRequest(req.body);
+
+  if (!request)
+  {
+    sendJsonError(res, 400, 'invalid_request');
+    return;
+  }
+
+  const controller = new AbortController();
+
+  res.on('close', () => controller.abort());
+
+  try
+  {
+    const systemInstruction = `${await loadPrompt(GUESS_PROMPT_PATH)}${GERMAN_OUTPUT_RULE}`;
+    const ai = new GoogleGenAI({ apiKey });
+    const stream = await ai.models.generateContentStream(
+      {
+        model: getModelName(),
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: `Was stellt diese Zeichnung dar? Rate einen neuen deutschen Begriff.${buildHistoryText(request.history)}` },
+              toInlinePart(request.image),
+            ],
+          },
+        ],
+        config:
+        {
+          systemInstruction,
+          temperature: GUESS_TEMPERATURE,
+          maxOutputTokens: GUESS_MAX_OUTPUT_TOKENS,
+          abortSignal: controller.signal,
+        },
+      },
+    );
+    const chunks = textChunks(stream);
+    const header = await readHeaderLine(chunks, parseGuessLine);
+
+    if (!header) throw new Error('Gemini-Antwort ohne Vermutung');
+
+    const normalizedGuess = normalizeWord(header.header);
+
+    if (request.history.some((item) => normalizeWord(item.guess) === normalizedGuess))
     {
-      response.status(400).json({ error: validation.error });
+      controller.abort();
+      sendJsonError(res, 409, 'duplicate_guess');
       return;
     }
 
-    try
-    {
-      const guess = await requestGuess(gemini, systemPrompt, validation);
+    startStream(res);
+    writeEvent(res, { type: 'guess', guess: header.header });
+    await finishStream(res, chunks, header.rest);
+  }
+  catch (error)
+  {
+    if (controller.signal.aborted) return;
 
-      if (!guess)
-      {
-        response.status(502).json({ error: EMPTY_GUESS_MESSAGE });
-        return;
-      }
-
-      response.status(200).json({ guess });
-    }
-    catch (error: unknown)
-    {
-      console.error('Gemini guess request failed:', describeError(error));
-      response.status(502).json({ error: UNAVAILABLE_MESSAGE });
-    }
-  };
-}
-
-/*
-*****************************************************************************
-*                             requestGuess                                  *
-* ------------------------------------------------------------------------- *
-* Sends the drawing and the system prompt to Gemini and reads the guess.    *
-* Returns: The trimmed guess, capped in length, or an empty string when     *
-* Gemini returned no text.                                                  *
-*****************************************************************************
-*/
-async function requestGuess(
-  gemini: GeminiConfig,
-  systemPrompt: string,
-  drawing: ValidDrawing,
-): Promise<string>
-{
-  const response = await gemini.client.models.generateContent({
-    model: gemini.model,
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          { inlineData: { mimeType: drawing.mimeType, data: drawing.data } },
-          { text: GUESS_QUESTION },
-        ],
-      },
-    ],
-    config: { systemInstruction: systemPrompt },
-  });
-
-  return (response.text ?? '').trim().slice(0, MAX_GUESS_LENGTH);
-}
-
-/*
-*****************************************************************************
-*                              describeError                                *
-* ------------------------------------------------------------------------- *
-* Turns a caught value into a short message for the server log.             *
-* Returns: The error message, or a fallback text for values that are not    *
-* Error objects.                                                            *
-*****************************************************************************
-*/
-function describeError(error: unknown): string
-{
-  return error instanceof Error ? error.message : 'unbekannter Fehler';
+    console.error('Gemini-Fehler (Vermutung):', error);
+    failStream(res, classifyUpstreamError(error));
+  }
 }

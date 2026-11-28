@@ -81,6 +81,7 @@ npm run dev
 
 Öffne die von Vite angezeigte lokale URL. Rateversuche und Coach-Feedback erscheinen live, während Gemini antwortet (NDJSON-Streaming).
 
+
 ## 🎮 So wird gespielt
 
 1. Wähle eines von fünf zufälligen deutschen Wörtern.

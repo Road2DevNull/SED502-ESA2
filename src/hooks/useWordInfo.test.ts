@@ -70,15 +70,15 @@ describe('useWordInfo', () =>
     expect(result.current.info).toEqual(INFO);
   });
 
-  it('reports a missing entry with a not-found message', async () =>
+  it.each([400, 404])('reports no entry for lookup status %i', async (status) =>
   {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResponse({ error: 'Kein Eintrag.' }, 404)));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResponse({ error: 'Keine Wortinfo.' }, status)));
 
     const { result } = renderHook(() => useWordInfo('Xyzzy'));
 
     await waitFor(() => expect(result.current.status).toBe('error'));
 
     expect(result.current.info).toBeNull();
-    expect(result.current.error).toBe('Zu diesem Wort gibt es keinen Eintrag.');
+    expect(result.current.error).toBe('Kein Eintrag zu dem gewählten Wort!');
   });
 });

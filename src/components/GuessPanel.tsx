@@ -1,73 +1,127 @@
 import type { RefObject } from 'react';
 
-import type { Guess, GuessStatus } from '../types';
+import type { Feedback, Guess } from '../types';
 
-export interface GuessPanelProps
+const FEEDBACK_LABELS: Record<Feedback, string> =
+{
+  close: 'Richtige Spur, anderes Wort',
+  wrong: 'Falsch',
+  accepted: 'Gelöst!',
+};
+const FEEDBACK_SYMBOLS: Record<Feedback, string> =
+{
+  close: '↗',
+  wrong: '✕',
+  accepted: '✓',
+};
+const FEEDBACK_BUTTONS: Feedback[] = ['accepted', 'close', 'wrong'];
+const BUTTON_LABELS: Record<Feedback, string> =
+{
+  close: 'Richtige Spur',
+  wrong: 'Falsch',
+  accepted: 'Gelöst!',
+};
+
+type GuessPanelProps =
 {
   guesses: Guess[];
-  status: GuessStatus;
+  status: string;
   isBusy: boolean;
-  error: string | null;
+  isSolved: boolean;
   hasSelectedWord: boolean;
-  hasDrawing: boolean;
   historyEndRef: RefObject<HTMLLIElement | null>;
-}
-
-/*
-*****************************************************************************
-*                              describeStatus                               *
-* ------------------------------------------------------------------------- *
-* Picks the status text that tells the player what Gemini is doing.         *
-* Returns: A German status message for the current state of the round.      *
-*****************************************************************************
-*/
-function describeStatus(
-  { status, isBusy, hasSelectedWord, hasDrawing }: Pick<GuessPanelProps, 'status' | 'isBusy' | 'hasSelectedWord' | 'hasDrawing'>,
-): string
-{
-  if (status === 'solved') return 'Gemini hat dein Wort erraten!';
-  if (!hasSelectedWord) return 'Wähle ein Wort, um zu beginnen.';
-  if (isBusy) return 'Gemini betrachtet deine Zeichnung …';
-  if (!hasDrawing) return 'Zeichne deinen ersten Strich, dann rät Gemini.';
-
-  return 'Gemini rät weiter, wenn du weiterzeichnest.';
-}
+  onFeedback: (feedback: Feedback) => void;
+};
 
 /*
 *****************************************************************************
 *                                GuessPanel                                 *
 * ------------------------------------------------------------------------- *
-* Shows the status and all guesses of Gemini for the current drawing.       *
+* Renders the guesses of Gemini, the feedback buttons and the round status. *
 * Returns: The panel JSX so the guess page can show the live guessing.      *
 *****************************************************************************
 */
 export default function GuessPanel(
-  { guesses, status, isBusy, error, hasSelectedWord, hasDrawing, historyEndRef }: GuessPanelProps,
+  {
+    guesses,
+    status,
+    isBusy,
+    isSolved,
+    hasSelectedWord,
+    historyEndRef,
+    onFeedback,
+  }: GuessPanelProps,
 )
 {
   const lastIndex = guesses.length - 1;
-  const isEmpty = guesses.length === 0;
+
+  let tag = 'BEREIT';
+  if (isSolved) tag = 'TREFFER!';
+  else if (isBusy) tag = 'ANALYSIERT …';
 
   return (
-    <aside className="panel guess-panel" aria-label="Gemini rät">
-      <h3>Gemini rät</h3>
-      <p role="status">{describeStatus({ status, isBusy, hasSelectedWord, hasDrawing })}</p>
-      {error && <p role="alert">{error}</p>}
-      {isEmpty && !isBusy && (
-        <p className="guess-empty">Noch keine Vermutung. Zeichne einen Strich, um Gemini raten zu lassen.</p>
-      )}
-      {!isEmpty && (
-        <ol className="guess-history" aria-label="Vermutungen von Gemini">
-          {guesses.map((item, index) => (
-            <li
-              key={`${item.guess}-${index}`}
-              ref={index === lastIndex ? historyEndRef : null}
-            >
-              {item.guess}
-            </li>
-          ))}
-        </ol>
-      )}
+    <aside className="guess-panel" aria-labelledby="guess-panel-title">
+      <div className="panel-heading">
+        <div>
+          <span className="eyebrow">DEIN KI-GEGENSPIELER</span>
+          <h2 id="guess-panel-title">
+            Gemini rät <span className="heading-star" aria-hidden="true">✦</span>
+          </h2>
+        </div>
+        <span className="soon-tag">{tag}</span>
+      </div>
+
+      <div className="guess-empty guess-live">
+        <div className="orb" aria-hidden="true">✧</div>
+        {isSolved && <h3>Erwischt!</h3>}{!isSolved && guesses.length === 0 && <h3>Ich bin bereit!</h3>}
+        <p role="status">{status}</p>
+
+        {guesses.length > 0 && (
+          <ol className="guess-history">
+            {guesses.map((item, index) => (
+              <li
+                key={`${index}-${item.guess}`}
+                ref={index === lastIndex ? historyEndRef : undefined}
+              >
+                <strong>{item.guess}</strong>
+                {!item.feedback && item.explanation && <small>{item.explanation}</small>}
+                {item.feedback && (
+                  <small className="guess-feedback-label">
+                    <span aria-hidden="true">{FEEDBACK_SYMBOLS[item.feedback]}</span>{' '}
+                    {FEEDBACK_LABELS[item.feedback]}
+                  </small>
+                )}
+                {index === lastIndex && !isSolved && !item.feedback && (
+                  <div className="guess-actions">
+                    {FEEDBACK_BUTTONS.map((feedback) => (
+                      <button
+                        type="button"
+                        className="guess-feedback-button"
+                        key={feedback}
+                        onClick={() => onFeedback(feedback)}
+                      >
+                        <span aria-hidden="true">{FEEDBACK_SYMBOLS[feedback]}</span>{' '}
+                        {BUTTON_LABELS[feedback]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+
+        {!hasSelectedWord && (
+          <div className="coming-soon">✧ Wähle oben ein Zeichenwort</div>
+        )}
+      </div>
+
+      <div className="guess-footer">
+        <span className={isBusy ? 'phase-dot' : 'offline-dot'} aria-hidden="true" />{' '}
+        {hasSelectedWord
+          ? 'Bildanalyse alle 4 Sekunden bei Änderungen'
+          : 'Warte auf Wortauswahl'}
+      </div>
     </aside>
   );
 }

@@ -1,108 +1,79 @@
 import 'dotenv/config';
 
+import cors from 'cors';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 
-import { createGeminiClient } from './gemini.ts';
-import type { GeminiConfig } from './gemini.ts';
-import { createGuessHandler, loadSystemPrompt } from './guessRoute.ts';
-import { createCoachHandler } from './coachRoute.ts';
-import { handleGetRounds, handlePostRound } from './roundsRoute.ts';
-import { handleGetWordInfo } from './wordInfoRoute.ts';
+import { handleCoachRequest } from './coachRoute.ts';
+import { sendJsonError } from './gemini.ts';
+import { handleGuessRequest } from './guessRoute.ts';
+import { getRoundImage, getRounds, postRound } from './roundsRoute.ts';
 import { isRecord } from './validation.ts';
-import type { ErrorResponse, HealthResponse } from './types.ts';
+import { handleGetWordInfo } from './wordInfoRoute.ts';
 
-const SERVER_PORT = 3001;
-// A 2 MB image is about 2.7 MB as base64, so the JSON limit leaves room for the envelope.
-const JSON_BODY_LIMIT = '3mb';
+const PORT = 3001;
+const CLIENT_ORIGIN = 'http://localhost:5173';
+const JSON_BODY_LIMIT = '4mb';
+const ENTITY_TOO_LARGE = 'entity.too.large';
 
-const BODY_ERROR_RESPONSES: Record<string, { status: number; error: string }> = {
-  'entity.too.large': { status: 413, error: 'Die Anfrage ist zu groß.' },
-  'entity.parse.failed': { status: 400, error: 'Die Anfrage ist kein gültiges JSON.' },
-};
+const app = express();
+
+app.use(cors({ origin: CLIENT_ORIGIN }));
+app.use(express.json({ limit: JSON_BODY_LIMIT }));
+
+app.post('/api/guess', handleGuessRequest);
+app.post('/api/coach', handleCoachRequest);
+app.get('/api/rounds', getRounds);
+app.get('/api/word-info', handleGetWordInfo);
+app.post('/api/rounds', postRound);
+app.get('/api/rounds/:id/image', getRoundImage);
 
 /*
 *****************************************************************************
-*                               handleHealth                                *
+*                               getErrorInfo                                *
 * ------------------------------------------------------------------------- *
-* Answers the health check so the server can be verified.                   *
-* Returns: Nothing because the function sends the response as a side effect.*
+* Reads the status and type that body-parser attaches to its errors.        *
+* Returns: The client status and error type, or null when unknown.          *
 *****************************************************************************
 */
-function handleHealth(_request: Request, response: Response<HealthResponse>): void
+function getErrorInfo(error: unknown): { status: number; type: string } | null
 {
-  response.status(200).json({ status: 'ok' });
+  if (!isRecord(error) || typeof error.status !== 'number') return null;
+
+  return { status: error.status, type: typeof error.type === 'string' ? error.type : '' };
 }
 
 /*
 *****************************************************************************
-*                              handleBodyError                              *
+*                            handleRequestError                             *
 * ------------------------------------------------------------------------- *
-* Converts JSON parsing and size errors into the consistent error shape.    *
-* Returns: Nothing because the function sends the response as a side effect.*
+* Answers errors raised outside the route handlers, such as invalid JSON.   *
+* Returns: Nothing because a JSON error code is sent through the response.  *
+* The stack trace and file paths stay in the server log.                    *
 *****************************************************************************
 */
-function handleBodyError(
-  error: unknown,
-  _request: Request,
-  response: Response<ErrorResponse>,
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- Express needs four parameters to treat this as error middleware.
-  _next: NextFunction,
-): void
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- Express only treats a middleware as error handler with four parameters.
+function handleRequestError(error: unknown, _req: Request, res: Response, _next: NextFunction): void
 {
-  const errorType = isRecord(error) ? error.type : undefined;
-  const bodyError = typeof errorType === 'string' ? BODY_ERROR_RESPONSES[errorType] : undefined;
+  console.error('Anfragefehler:', error);
 
-  if (!bodyError)
+  const info = getErrorInfo(error);
+
+  if (info?.type === ENTITY_TOO_LARGE)
   {
-    console.error('Unexpected server error:', error instanceof Error ? error.message : 'unbekannter Fehler');
-    response.status(500).json({ error: 'Interner Serverfehler.' });
+    sendJsonError(res, 413, 'payload_too_large');
     return;
   }
 
-  response.status(bodyError.status).json({ error: bodyError.error });
-}
-
-/*
-*****************************************************************************
-*                                startServer                                *
-* ------------------------------------------------------------------------- *
-* Checks the configuration, builds the Express app and starts listening.    *
-* Returns: Nothing because the function starts the server as a side effect; *
-* it exits with code 1 when the configuration is missing.                   *
-*****************************************************************************
-*/
-function startServer(): void
-{
-  let gemini: GeminiConfig;
-  let systemPrompt: string;
-
-  try
+  if (info && info.status >= 400 && info.status < 500)
   {
-    gemini = createGeminiClient();
-    systemPrompt = loadSystemPrompt();
-  }
-  catch (error: unknown)
-  {
-    console.error(error instanceof Error ? error.message : 'Unbekannter Startfehler.');
-    process.exit(1);
+    sendJsonError(res, 400, 'invalid_request');
+    return;
   }
 
-  const app = express();
-
-  app.use(express.json({ limit: JSON_BODY_LIMIT }));
-  app.get('/api/health', handleHealth);
-  app.post('/api/guess', createGuessHandler(gemini, systemPrompt));
-  app.post('/api/coach', createCoachHandler(gemini));
-  app.get('/api/rounds', handleGetRounds);
-  app.post('/api/rounds', handlePostRound);
-  app.get('/api/word-info', handleGetWordInfo);
-  app.use(handleBodyError);
-
-  app.listen(SERVER_PORT, () =>
-  {
-    console.log(`pAIn-t Server läuft auf http://localhost:${SERVER_PORT}`);
-  });
+  sendJsonError(res, 500, 'internal_error');
 }
 
-startServer();
+app.use(handleRequestError);
+
+app.listen(PORT, () => console.log(`pAIn-t Backend läuft auf http://localhost:${PORT}`));

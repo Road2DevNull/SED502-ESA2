@@ -1,287 +1,426 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { MouseEvent } from 'react';
-import type { BrushColor, BrushSize, BrushTool } from '../types';
+import { useEffect, useRef, useState } from 'react';
+import type { ChangeEvent, PointerEvent } from 'react';
 
-const CANVAS_WIDTH = 640;
-const CANVAS_HEIGHT = 400;
-const BACKGROUND_COLOR = '#ffffff';
+import { CANVAS_HEIGHT, CANVAS_WIDTH } from '../canvasSize';
+const BACKGROUND_COLOR = '#160e25';
+const COLORS = ['#f8f5ff', '#c66bff', '#8d6bff', '#ff82b2', '#65d6df', '#f8c76a', '#161023'];
+const DEFAULT_COLOR = '#f8f5ff';
+const DEFAULT_SIZE = 9;
+const MAX_UNDO = 20;
+const EXPORT_QUALITY = 0.72;
 
-const BRUSH_SIZES: BrushSize[] = [2, 6, 12, 24];
+type Tool = 'brush' | 'eraser';
 
-const BRUSH_COLORS: BrushColor[] =
-[
-  { name: 'Schwarz', value: '#000000' },
-  { name: 'Rot', value: '#d32f2f' },
-  { name: 'Orange', value: '#f57c00' },
-  { name: 'Gelb', value: '#fbc02d' },
-  { name: 'Grün', value: '#388e3c' },
-  { name: 'Blau', value: '#1976d2' },
-  { name: 'Violett', value: '#7b1fa2' },
-  { name: 'Braun', value: '#795548' },
-];
+type Point = { x: number; y: number };
 
-export interface DrawingCanvasProps
+type DrawingCanvasProps =
 {
   onDrawingChange?: (image: string | null) => void;
-}
-
-type CanvasPosition =
-{
-  x: number;
-  y: number;
+  mouseOnly?: boolean;
 };
 
 /*
 *****************************************************************************
-*                              DrawingCanvas                                *
+*                              getCanvasImage                               *
 * ------------------------------------------------------------------------- *
-* Renders a mouse-only painting canvas with brush sizes, colors, eraser and *
-* a clear button.                                                           *
-* Returns: The canvas JSX so players can paint and hand the picture on as   *
-* a data URL through the callback.                                          *
+* Exports the current canvas pixels as a compressed JPEG data URL.          *
+* Returns: The data URL, or null when the canvas is not mounted.            *
 *****************************************************************************
 */
-export default function DrawingCanvas({ onDrawingChange }: DrawingCanvasProps)
+function getCanvasImage(canvas: HTMLCanvasElement | null): string | null
 {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const isDrawingRef = useRef(false);
-  const [brushSize, setBrushSize] = useState<BrushSize>(6);
-  const [color, setColor] = useState<string>(BRUSH_COLORS[0].value);
-  const [tool, setTool] = useState<BrushTool>('brush');
-  const [hasContext, setHasContext] = useState(true);
+  return canvas?.toDataURL('image/jpeg', EXPORT_QUALITY) ?? null;
+}
 
-  /*
-  *****************************************************************************
-  *                              getContext2d                                 *
-  * ------------------------------------------------------------------------- *
-  * Reads the 2D context of the canvas without assuming that it exists.       *
-  * Returns: The context, or null when the canvas or its context is missing.  *
-  *****************************************************************************
-  */
-  const getContext2d = useCallback((): CanvasRenderingContext2D | null =>
+/*
+*****************************************************************************
+*                              paintBackground                              *
+* ------------------------------------------------------------------------- *
+* Fills the whole canvas with the dark studio background.                   *
+* Returns: Nothing because the canvas is painted as a side effect.          *
+*****************************************************************************
+*/
+function paintBackground(canvas: HTMLCanvasElement | null): void
+{
+  const ctx = canvas?.getContext('2d');
+  if (!canvas || !ctx) return;
+
+  ctx.fillStyle = BACKGROUND_COLOR;
+  ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+}
+
+/*
+*****************************************************************************
+*                                drawSegment                                *
+* ------------------------------------------------------------------------- *
+* Draws a round brush stroke between two points including a dot for a       *
+* single click.                                                             *
+* Returns: Nothing because the stroke is drawn on the context as a side     *
+* effect.                                                                   *
+*****************************************************************************
+*/
+function drawSegment(
+  ctx: CanvasRenderingContext2D,
+  from: Point,
+  to: Point,
+  color: string,
+  width: number,
+): void
+{
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(from.x, from.y);
+  ctx.lineTo(to.x, to.y);
+  ctx.stroke();
+  // Also draw a dot for a single click or tap.
+  ctx.beginPath();
+  ctx.arc(to.x, to.y, width / 2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/*
+*****************************************************************************
+*                               DrawingCanvas                               *
+* ------------------------------------------------------------------------- *
+* Renders the drawing surface with brush, eraser, colors, undo and clear.   *
+* Returns: The section JSX so the guess and academy pages can collect       *
+* drawings.                                                                 *
+*****************************************************************************
+*/
+export default function DrawingCanvas(
   {
-    const canvas = canvasRef.current;
+    onDrawingChange,
+    mouseOnly = false,
+  }: DrawingCanvasProps,
+)
+{
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const drawingRef = useRef(false);
+  const paintedRef = useRef(false);
+  const lastRef = useRef<Point | null>(null);
+  const historyRef = useRef<ImageData[]>([]);
+  const [color, setColor] = useState(DEFAULT_COLOR);
+  const [size, setSize] = useState(DEFAULT_SIZE);
+  const [tool, setTool] = useState<Tool>('brush');
+  const [canUndo, setCanUndo] = useState(false);
+  const [hasDrawn, setHasDrawn] = useState(false);
 
-    if (!canvas)
-    {
-      return null;
-    }
+  // Runs again when a hidden Activity is re-shown; the canvas keeps its pixels, so only paint once.
+  useEffect(() =>
+  {
+    if (paintedRef.current) return;
 
-    return canvas.getContext('2d');
+    paintedRef.current = true;
+    paintBackground(canvasRef.current);
   }, []);
 
   /*
   *****************************************************************************
-  *                              fillBackground                               *
+  *                                 saveUndo                                  *
   * ------------------------------------------------------------------------- *
-  * Paints the canvas in the background color.                                *
-  * Returns: True when painting worked, false when no context is available.   *
+  * Stores the current pixels so the next change can be undone.               *
+  * Returns: Nothing because the undo history is updated as a side effect.    *
   *****************************************************************************
   */
-  const fillBackground = useCallback((): boolean =>
+  function saveUndo(): void
   {
-    const context = getContext2d();
+    const ctx = canvasRef.current?.getContext('2d');
+    if (!ctx) return;
 
-    if (!context)
-    {
-      return false;
-    }
-
-    context.fillStyle = BACKGROUND_COLOR;
-    context.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-    return true;
-  }, [getContext2d]);
-
-  useEffect(() =>
-  {
-    fillBackground();
-  }, [fillBackground]);
+    historyRef.current.push(ctx.getImageData(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT));
+    if (historyRef.current.length > MAX_UNDO) historyRef.current.shift();
+    setCanUndo(true);
+  }
 
   /*
   *****************************************************************************
-  *                              getPosition                                  *
+  *                                 getPoint                                  *
   * ------------------------------------------------------------------------- *
-  * Converts a mouse event into canvas coordinates.                           *
-  * Returns: The x and y position inside the canvas, or null without canvas.  *
+  * Converts a pointer position into canvas coordinates.                      *
+  * Returns: The point in canvas pixels so strokes match the scaled canvas.   *
   *****************************************************************************
   */
-  function getPosition(event: MouseEvent<HTMLCanvasElement>): CanvasPosition | null
+  function getPoint(event: PointerEvent<HTMLCanvasElement>): Point
   {
-    const canvas = canvasRef.current;
-
-    if (!canvas)
-    {
-      return null;
-    }
-
-    const rect = canvas.getBoundingClientRect();
-
-    if (rect.width === 0 || rect.height === 0)
-    {
-      return null;
-    }
+    const bounds = event.currentTarget.getBoundingClientRect();
 
     return {
-      x: (event.clientX - rect.left) * (CANVAS_WIDTH / rect.width),
-      y: (event.clientY - rect.top) * (CANVAS_HEIGHT / rect.height),
+      x: ((event.clientX - bounds.left) / bounds.width) * CANVAS_WIDTH,
+      y: ((event.clientY - bounds.top) / bounds.height) * CANVAS_HEIGHT,
     };
   }
 
   /*
   *****************************************************************************
-  *                             handleMouseDown                               *
+  *                                paintStroke                                *
   * ------------------------------------------------------------------------- *
-  * Starts a stroke at the mouse position.                                    *
-  * Returns: Nothing because the function draws a dot as a side effect.       *
+  * Paints the current tool between two points with the selected color and    *
+  * size.                                                                     *
+  * Returns: Nothing because the stroke is drawn as a side effect.            *
   *****************************************************************************
   */
-  function handleMouseDown(event: MouseEvent<HTMLCanvasElement>): void
+  function paintStroke(from: Point, to: Point): void
   {
-    const context = getContext2d();
-    const position = getPosition(event);
+    const ctx = canvasRef.current?.getContext('2d');
+    if (!ctx) return;
 
-    if (!context)
-    {
-      setHasContext(false);
-      return;
-    }
-
-    if (!position)
-    {
-      return;
-    }
-
-    isDrawingRef.current = true;
-    context.strokeStyle = tool === 'eraser' ? BACKGROUND_COLOR : color;
-    context.lineWidth = brushSize;
-    context.lineCap = 'round';
-    context.lineJoin = 'round';
-    context.beginPath();
-    context.moveTo(position.x, position.y);
-    context.lineTo(position.x, position.y);
-    context.stroke();
+    const isEraser = tool === 'eraser';
+    drawSegment(ctx, from, to, isEraser ? BACKGROUND_COLOR : color, isEraser ? size * 3 : size);
   }
 
   /*
   *****************************************************************************
-  *                             handleMouseMove                               *
+  *                             handlePointerDown                             *
   * ------------------------------------------------------------------------- *
-  * Extends the current stroke while the mouse button is held.                *
-  * Returns: Nothing because the function draws a line as a side effect.      *
+  * Starts a stroke when the pointer presses the canvas.                      *
+  * Returns: Nothing because the stroke state is updated as a side effect.    *
   *****************************************************************************
   */
-  function handleMouseMove(event: MouseEvent<HTMLCanvasElement>): void
+  function handlePointerDown(event: PointerEvent<HTMLCanvasElement>): void
   {
-    if (!isDrawingRef.current)
-    {
-      return;
-    }
+    if (mouseOnly && event.pointerType !== 'mouse') return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
 
-    const context = getContext2d();
-    const position = getPosition(event);
-
-    if (!context || !position)
-    {
-      return;
-    }
-
-    context.lineTo(position.x, position.y);
-    context.stroke();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    saveUndo();
+    drawingRef.current = true;
+    const point = getPoint(event);
+    lastRef.current = point;
+    paintStroke(point, point);
+    setHasDrawn(true);
   }
 
   /*
   *****************************************************************************
-  *                              finishStroke                                 *
+  *                             handlePointerMove                             *
   * ------------------------------------------------------------------------- *
-  * Ends the current stroke and reports the picture as data URL.              *
-  * Returns: Nothing because the function triggers the callback.              *
+  * Extends the active stroke while the pointer moves.                        *
+  * Returns: Nothing because the stroke is drawn as a side effect.            *
   *****************************************************************************
   */
-  function finishStroke(): void
+  function handlePointerMove(event: PointerEvent<HTMLCanvasElement>): void
   {
-    if (!isDrawingRef.current)
+    if (!drawingRef.current || !lastRef.current) return;
+
+    const point = getPoint(event);
+    paintStroke(lastRef.current, point);
+    lastRef.current = point;
+  }
+
+  /*
+  *****************************************************************************
+  *                             handlePointerEnd                              *
+  * ------------------------------------------------------------------------- *
+  * Finishes the active stroke and reports the new drawing.                   *
+  * Returns: Nothing because the drawing is sent to the parent as a side      *
+  * effect.                                                                   *
+  *****************************************************************************
+  */
+  function handlePointerEnd(event: PointerEvent<HTMLCanvasElement>): void
+  {
+    if (drawingRef.current) onDrawingChange?.(getCanvasImage(canvasRef.current));
+
+    drawingRef.current = false;
+    lastRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId))
     {
-      return;
-    }
-
-    isDrawingRef.current = false;
-
-    const canvas = canvasRef.current;
-
-    if (canvas && onDrawingChange)
-    {
-      onDrawingChange(canvas.toDataURL('image/png'));
+      event.currentTarget.releasePointerCapture(event.pointerId);
     }
   }
 
   /*
   *****************************************************************************
-  *                              handleClear                                  *
+  *                                handleUndo                                 *
   * ------------------------------------------------------------------------- *
-  * Empties the canvas and reports that no picture exists anymore.            *
-  * Returns: Nothing because the function repaints the canvas as side effect. *
+  * Restores the previous canvas state and reports the drawing.               *
+  * Returns: Nothing because the canvas is updated as a side effect.          *
+  *****************************************************************************
+  */
+  function handleUndo(): void
+  {
+    const snapshot = historyRef.current.pop();
+    const ctx = canvasRef.current?.getContext('2d');
+    if (snapshot && ctx) ctx.putImageData(snapshot, 0, 0);
+
+    setCanUndo(historyRef.current.length > 0);
+    onDrawingChange?.(getCanvasImage(canvasRef.current));
+  }
+
+  /*
+  *****************************************************************************
+  *                                handleClear                                *
+  * ------------------------------------------------------------------------- *
+  * Clears the canvas and reports that no drawing is left.                    *
+  * Returns: Nothing because the canvas is cleared as a side effect.          *
   *****************************************************************************
   */
   function handleClear(): void
   {
-    isDrawingRef.current = false;
-    setHasContext(fillBackground());
+    saveUndo();
+    paintBackground(canvasRef.current);
+    setHasDrawn(false);
     onDrawingChange?.(null);
   }
 
+  /*
+  *****************************************************************************
+  *                              handleExportPng                              *
+  * ------------------------------------------------------------------------- *
+  * Downloads the current canvas as a PNG file.                               *
+  * Returns: Nothing because the browser download is triggered as a side      *
+  * effect.                                                                   *
+  *****************************************************************************
+  */
+  function handleExportPng(): void
+  {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const link = document.createElement('a');
+    link.href = canvas.toDataURL('image/png');
+    link.download = 'paint-zeichnung.png';
+    link.click();
+  }
+
+  /*
+  *****************************************************************************
+  *                             handleSelectColor                             *
+  * ------------------------------------------------------------------------- *
+  * Selects a preset brush color and switches back to the brush.              *
+  * Returns: Nothing because the color state is updated as a side effect.     *
+  *****************************************************************************
+  */
+  function handleSelectColor(nextColor: string): void
+  {
+    setColor(nextColor);
+    setTool('brush');
+  }
+
+  /*
+  *****************************************************************************
+  *                             handleCustomColor                             *
+  * ------------------------------------------------------------------------- *
+  * Applies a color picked by the user and switches back to the brush.        *
+  * Returns: Nothing because the color state is updated as a side effect.     *
+  *****************************************************************************
+  */
+  function handleCustomColor(event: ChangeEvent<HTMLInputElement>): void
+  {
+    handleSelectColor(event.target.value);
+  }
+
+  /*
+  *****************************************************************************
+  *                              handleSizeChange                             *
+  * ------------------------------------------------------------------------- *
+  * Updates the brush size from the range input.                              *
+  * Returns: Nothing because the size state is updated as a side effect.      *
+  *****************************************************************************
+  */
+  function handleSizeChange(event: ChangeEvent<HTMLInputElement>): void
+  {
+    setSize(Number(event.target.value));
+  }
+
   return (
-    <section className="panel" aria-label="Malleinwand">
-      {!hasContext && (
-        <p role="alert">Die Malleinwand wird von diesem Browser nicht unterstützt.</p>
-      )}
-      <div role="group" aria-label="Farben">
-        {BRUSH_COLORS.map((item) => (
-          <button
-            key={item.value}
-            type="button"
-            aria-label={item.name}
-            aria-pressed={tool === 'brush' && color === item.value}
-            style={{ backgroundColor: item.value, width: 28, height: 28 }}
-            onClick={() =>
-            {
-              setColor(item.value);
-              setTool('brush');
-            }}
-          />
-        ))}
+    <section className="drawing-panel" aria-label="Zeichenbereich">
+      <div className="panel-heading">
+        <div>
+          <span className="eyebrow">DEIN ATELIER</span>
+          <h2>Zeichenfläche <span className="heading-star">✳</span></h2>
+        </div>
+        <span className="canvas-hint">✦ Lass deiner Fantasie freien Lauf</span>
       </div>
-      <div role="group" aria-label="Pinselgröße">
-        {BRUSH_SIZES.map((size) => (
+      <div className="canvas-frame">
+        <canvas
+          ref={canvasRef}
+          width={CANVAS_WIDTH}
+          height={CANVAS_HEIGHT}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+          aria-label={mouseOnly ? 'Hier mit der Maus zeichnen' : 'Hier mit Maus, Finger oder Stift zeichnen'}
+        />
+        {!hasDrawn && (
+          <span className="canvas-placeholder" aria-hidden="true">Hier beginnt dein Meisterwerk ✨</span>
+        )}
+      </div>
+      <div className="toolbar">
+        <div className="tool-row">
           <button
-            key={size}
             type="button"
-            aria-pressed={brushSize === size}
-            onClick={() => setBrushSize(size)}
+            className={`tool-button ${tool === 'brush' ? 'active' : ''}`}
+            onClick={() => setTool('brush')}
           >
-            {size} px
+            ✎ <span>Pinsel</span>
           </button>
-        ))}
+          <button
+            type="button"
+            className={`tool-button ${tool === 'eraser' ? 'active' : ''}`}
+            onClick={() => setTool('eraser')}
+          >
+            ▱ <span>Radierer</span>
+          </button>
+          <div className="tool-divider" />
+          <label className="size-control">
+            Stärke{' '}
+            <input
+              aria-label="Pinselstärke"
+              type="range"
+              min="2"
+              max="38"
+              value={size}
+              onChange={handleSizeChange}
+            />
+            <span>{size}px</span>
+          </label>
+        </div>
+        <div className="tool-row bottom-tools">
+          <div className="swatches" role="group" aria-label="Pinselfarben">
+            {COLORS.map((swatch) => (
+              <button
+                key={swatch}
+                type="button"
+                className={`swatch ${color === swatch && tool === 'brush' ? 'selected' : ''}`}
+                style={{ backgroundColor: swatch }}
+                aria-label={`Farbe ${swatch}`}
+                title={swatch}
+                onClick={() => handleSelectColor(swatch)}
+              />
+            ))}
+            <label className="custom-color" title="Eigene Farbe">
+              ＋
+              <input
+                aria-label="Eigene Farbe wählen"
+                type="color"
+                value={color}
+                onChange={handleCustomColor}
+              />
+            </label>
+          </div>
+          <div className="canvas-actions">
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={!canUndo}
+              onClick={handleUndo}
+            >
+              ↶ Rückgängig
+            </button>
+            <button type="button" className="secondary-button" onClick={handleClear}>
+              ⌫ Löschen
+            </button>
+            <button type="button" className="primary-button" onClick={handleExportPng}>
+              ↓ PNG
+            </button>
+          </div>
+        </div>
       </div>
-      <div>
-        <button
-          type="button"
-          aria-pressed={tool === 'eraser'}
-          onClick={() => setTool(tool === 'eraser' ? 'brush' : 'eraser')}
-        >
-          Radierer
-        </button>
-        <button type="button" onClick={handleClear}>Leeren</button>
-      </div>
-      <canvas
-        ref={canvasRef}
-        width={CANVAS_WIDTH}
-        height={CANVAS_HEIGHT}
-        style={{ border: '1px solid #888', maxWidth: '100%', cursor: 'crosshair' }}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={finishStroke}
-        onMouseLeave={finishStroke}
-      />
     </section>
   );
 }

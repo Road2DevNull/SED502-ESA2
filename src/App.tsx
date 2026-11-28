@@ -1,38 +1,39 @@
-import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
+import { Activity } from 'react';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 
+import SiteHeader from './components/SiteHeader';
 import AcademyPage from './pages/AcademyPage';
 import GuessPage from './pages/GuessPage';
 import HistoryPage from './pages/HistoryPage';
+import './App.css';
 
 /*
 *****************************************************************************
 *                                    App                                    *
 * ------------------------------------------------------------------------- *
-* Composes the application shell with navigation and routes.                *
+* Renders the application shell and routes the pages.                       *
 * Returns: The shell JSX so React can render the whole application.         *
 *****************************************************************************
 */
 export default function App()
 {
+  const { pathname } = useLocation();
+
   return (
-    <BrowserRouter>
-      <div className="app-shell">
-        <header className="site-header">
-          <h1 className="brand"><strong>pAIn<span>-t</span></strong></h1>
-          <nav className="page-nav" aria-label="Hauptnavigation">
-            <NavLink to="/" end>Raten</NavLink>
-            <NavLink to="/history">Verlauf</NavLink>
-            <NavLink to="/academy">Akademie</NavLink>
-          </nav>
-        </header>
-        <main>
-          <Routes>
-            <Route path="/" element={<GuessPage />} />
-            <Route path="/history" element={<HistoryPage />} />
-            <Route path="/academy" element={<AcademyPage />} />
-          </Routes>
-        </main>
-      </div>
-    </BrowserRouter>
+    <div className="app-shell">
+      <SiteHeader />
+      <main>
+        {/* Stays mounted while hidden so an unfinished round survives navigation. */}
+        <Activity mode={pathname === '/' ? 'visible' : 'hidden'}>
+          <GuessPage />
+        </Activity>
+        <Routes>
+          <Route path="/" element={null} />
+          <Route path="/history" element={<HistoryPage />} />
+          <Route path="/academy" element={<AcademyPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </main>
+    </div>
   );
 }

@@ -1,35 +1,31 @@
-const GRADE_LABELS: Record<number, string> =
-{
-  1: 'sehr gut',
-  2: 'gut',
-  3: 'befriedigend',
-  4: 'ausreichend',
-  5: 'mangelhaft',
-  6: 'ungenügend',
-};
+import type { CoachFeedback } from './types';
+
+const TIP_PATTERN = /^-(?:\s+|$)/;
 
 /*
 *****************************************************************************
-*                                 gradeLabel                                *
+*                              parseCoachText                               *
 * ------------------------------------------------------------------------- *
-* Turns a school grade into its German word.                                *
-* Returns: The word for the grade, or an empty string for an unknown grade. *
+* Splits the coach text into the praise paragraph and the tip lines.        *
+* Returns: The strengths text and the list of tips so the panel can render  *
+* them.                                                                     *
 *****************************************************************************
 */
-export function gradeLabel(grade: number): string
+export function parseCoachText(text: string): CoachFeedback
 {
-  return GRADE_LABELS[grade] ?? '';
-}
+  const lines = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
 
-/*
-*****************************************************************************
-*                                  cleanTips                                *
-* ------------------------------------------------------------------------- *
-* Trims the coach tips and removes the empty ones.                          *
-* Returns: The tips that have visible text, in their original order.        *
-*****************************************************************************
-*/
-export function cleanTips(tips: string[]): string[]
-{
-  return tips.map((tip) => tip.trim()).filter((tip) => tip.length > 0);
+  const tips = lines
+    .filter((line) => TIP_PATTERN.test(line))
+    .map((line) => line.replace(TIP_PATTERN, '').trim())
+    .filter(Boolean);
+
+  const strengths = lines
+    .filter((line) => !TIP_PATTERN.test(line))
+    .join(' ');
+
+  return { strengths, tips };
 }

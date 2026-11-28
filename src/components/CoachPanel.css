@@ -1,53 +1,115 @@
-.coach-panel h4
+.coach-body
 {
-  margin: 18px 0 6px;
-  font-size: 15px;
-  color: #e4a8ff;
+  flex: 1 1 auto;
+  color: var(--color-text-soft);
+  font-size: 14px;
+  line-height: 1.5;
 }
 
-.coach-panel p
+.coach-body h3
 {
-  color: #e2d5ea;
-  line-height: 1.5;
+  margin: 18px 0 6px;
+  font-size: 13px;
+  color: var(--color-text-heading);
+  letter-spacing: .04em;
+}
+
+.coach-body p
+{
+  margin: 0;
+}
+
+.coach-stage
+{
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.coach-error
+{
+  color: var(--color-text-error);
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-error);
+  border-radius: var(--border-radius-small);
 }
 
 .coach-grade
 {
-  font-size: 18px;
-  margin: 12px 0;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--border-radius-medium);
+  background: var(--color-surface-raised);
+  border: 1px solid #b871ec;
 }
 
 .coach-grade strong
 {
-  display: inline-block;
-  min-width: 40px;
-  padding: 4px 10px;
-  border-radius: 10px;
-  background: #2a1d38;
-  border: 1px solid #483452;
-  color: #f6edff;
+  font-size: 40px;
+  color: #f1dcff;
+  line-height: 1;
+}
+
+.coach-grade span
+{
+  font-size: 12px;
+  color: #b7a4c4;
 }
 
 .coach-tips
 {
-  margin: 0 0 16px;
+  margin: 0;
   padding-left: 20px;
-  color: #e2d5ea;
-  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.coach-stream
+.bob-figure
 {
-  white-space: pre-wrap;
-  background: #12091d;
-  border: 1px solid #382547;
-  border-radius: 12px;
-  padding: 12px 14px;
-  margin: 0 0 12px;
-  color: #e2d5ea;
-  font: inherit;
+  width: 120px;
+  height: auto;
+  flex: 0 0 auto;
+}
+
+.bob-brush
+{
+  transform-box: view-box;
+  transform-origin: 124px 152px;
+}
+
+.speech-bubble
+{
+  position: relative;
+  flex: 1 1 auto;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border-soft);
+  border-radius: 16px;
+  padding: 13px 15px;
+  color: #efe2ff;
   font-size: 14px;
-  line-height: 1.5;
-  max-height: 260px;
-  overflow-y: auto;
+  line-height: 1.45;
+}
+
+.speech-bubble::before
+{
+  content: '';
+  position: absolute;
+  left: -8px;
+  bottom: 22px;
+  width: 14px;
+  height: 14px;
+  background: var(--color-surface-raised);
+  border-left: 1px solid var(--color-border-soft);
+  border-bottom: 1px solid var(--color-border-soft);
+  transform: rotate(45deg);
+}
+
+.speech-bubble.coach-error,
+.speech-bubble.coach-error::before
+{
+  border-color: var(--color-border-error);
 }

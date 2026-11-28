@@ -1,36 +1,37 @@
-export type GuessRequest =
-{
-  drawing: string;
-};
+export type Feedback = 'close' | 'wrong' | 'accepted';
 
-export type GuessResponse =
+export type HistoryEntry =
 {
   guess: string;
+  feedback?: Feedback;
 };
+
+export type RoundGuess =
+{
+  guess: string;
+  explanation: string;
+  feedback?: Feedback;
+};
+
+export type RoundInput =
+{
+  word: string;
+  image: string | null;
+  guesses: RoundGuess[];
+  startedAt: string | null;
+  solved: boolean;
+};
+
+export type StreamEvent =
+  | { type: 'guess'; guess: string }
+  | { type: 'grade'; grade: number }
+  | { type: 'text'; text: string }
+  | { type: 'done' }
+  | { type: 'error'; error: string };
 
 export type ErrorResponse =
 {
   error: string;
-};
-
-export type HealthResponse =
-{
-  status: 'ok';
-};
-
-export type StoredGuess =
-{
-  guess: string;
-  explanation: string;
-  feedback?: 'close' | 'wrong' | 'accepted';
-};
-
-export type StoredRound =
-{
-  word: string;
-  startedAt: string;
-  solved: boolean;
-  guesses: StoredGuess[];
 };
 
 export type WordInfo =
@@ -40,21 +41,3 @@ export type WordInfo =
   definition: string;
   example: string | null;
 };
-
-export type CoachRequest =
-{
-  drawing: string;
-};
-
-export type CoachGrade =
-{
-  grade: number;
-  strengths: string;
-  tips: string[];
-};
-
-export type CoachEvent =
-  | { type: 'text'; text: string }
-  | ({ type: 'grade' } & CoachGrade)
-  | { type: 'done' }
-  | { type: 'error'; error: string };

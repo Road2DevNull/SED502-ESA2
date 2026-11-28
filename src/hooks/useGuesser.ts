@@ -1,308 +1,401 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { RefObject } from 'react';
 
-import { errorMessageFor, HttpStatusError } from '../errorMessages';
-import type { Feedback, Guess, GuessStatus } from '../types';
+import { failureCode } from '../apiUtils';
+import { errorMessageFor } from '../errorMessages';
+import { requestStream } from '../streamEvents';
+import type { Feedback, Guess } from '../types';
 
 const GUESS_ENDPOINT = '/api/guess';
+const ROUNDS_ENDPOINT = '/api/rounds';
+const CHECK_INTERVAL_MS = 4000;
+const MAX_HISTORY_SENT = 12;
 const MAX_GUESSES_KEPT = 30;
-const GUESS_ERROR_MESSAGE = 'Gemini konnte die Zeichnung gerade nicht raten. Zeichne weiter, um es erneut zu versuchen.';
-const LEADING_ARTICLE_PATTERN = /^(ein|eine|einen|einem|der|die|das)\s+/;
+const LEADING_ARTICLE_PATTERN = /^(ein|eine|einen|einem|der|die|das)\s+/i;
 const NON_ALPHANUMERIC_PATTERN = /[^\p{L}\p{N}]/gu;
 
-export type UseGuesser =
+type LatestDrawing =
 {
-  selectedWord: string | null;
   image: string | null;
-  guesses: Guess[];
-  status: GuessStatus;
-  isBusy: boolean;
-  error: string | null;
-  canvasKey: number;
-  historyEndRef: RefObject<HTMLLIElement | null>;
-  choose: (word: string) => void;
-  newRound: () => void;
-  handleDrawingChange: (next: string | null) => void;
-  addGuess: (guess: string, explanation?: string) => void;
-  markFeedback: (feedback: Feedback) => void;
+  version: number;
+  checked: number;
+};
+
+type GuessHistoryEntry =
+{
+  guess: string;
+  feedback?: Feedback;
 };
 
 /*
 *****************************************************************************
 *                               normalizeWord                               *
 * ------------------------------------------------------------------------- *
-* Normalizes a word for a tolerant comparison.                              *
-* Returns: The lowercase word without leading article and special          *
-* characters.                                                               *
+* Normalizes a word for tolerant comparison.                                *
+* Returns: The lowercase word without article and special characters so     *
+* guesses can be compared reliably.                                         *
 *****************************************************************************
 */
 function normalizeWord(word: string): string
 {
   return word
-    .normalize('NFKC')
     .toLocaleLowerCase('de')
-    .trim()
+    .normalize('NFKC')
     .replace(LEADING_ARTICLE_PATTERN, '')
     .replace(NON_ALPHANUMERIC_PATTERN, '');
 }
 
 /*
 *****************************************************************************
-*                              readGuessText                                *
+*                             buildGuessHistory                             *
 * ------------------------------------------------------------------------- *
-* Reads the guess from the response body of POST /api/guess.                *
-* Returns: The trimmed guess, or an empty string for an unexpected body.    *
+* Reduces the stored guesses to the entries that are sent to Gemini.        *
+* Returns: The most recent guesses with their feedback so Gemini does not   *
+* repeat itself.                                                            *
 *****************************************************************************
 */
-function readGuessText(data: unknown): string
+function buildGuessHistory(guesses: Guess[]): GuessHistoryEntry[]
 {
-  if (typeof data !== 'object' || data === null || !('guess' in data)) return '';
-
-  return typeof data.guess === 'string' ? data.guess.trim() : '';
+  return guesses.slice(-MAX_HISTORY_SENT).map(({ guess, feedback }) => (
+    feedback ? { guess, feedback } : { guess }
+  ));
 }
 
 /*
 *****************************************************************************
 *                                useGuesser                                 *
 * ------------------------------------------------------------------------- *
-* Controls a guessing round: word, drawing, Gemini guesses and feedback.    *
-* Returns: Typed state values and handlers so the guess page can render     *
-* and steer the round.                                                      *
+* Controls a complete guessing round: word, drawing, guesses and saving.    *
+* Returns: State values and actions so the guess page can render and steer  *
+* the round.                                                                *
 *****************************************************************************
 */
-export function useGuesser(): UseGuesser
+export function useGuesser()
 {
+  const [canvasKey, setCanvasKey] = useState(0);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [selectedWord, setSelectedWord] = useState<string | null>(null);
   const [image, setImage] = useState<string | null>(null);
   const [guesses, setGuesses] = useState<Guess[]>([]);
-  const [status, setStatus] = useState<GuessStatus>('idle');
+  const [status, setStatus] = useState<string>('Wähle ein Wort, um zu beginnen.');
   const [isBusy, setIsBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [canvasKey, setCanvasKey] = useState(0);
-  const historyEndRef = useRef<HTMLLIElement | null>(null);
+  const [isSolved, setIsSolved] = useState(false);
 
-  // Refs mirror state that the async request loop has to read synchronously.
-  const wordRef = useRef<string | null>(null);
-  const imageRef = useRef<string | null>(null);
-  const lastSentRef = useRef<string | null>(null);
-  const isSolvedRef = useRef(false);
-  const isInFlightRef = useRef(false);
+  // Refs mirror the state that the polling interval and async callbacks must read synchronously.
+  const roundStartedRef = useRef<string | null>(null);
   const generationRef = useRef(0);
+  const latestRef = useRef<LatestDrawing>({ image: null, version: 0, checked: 0 });
+  const isInFlightRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const selectedWordRef = useRef<string | null>(null);
+  const isSolvedRef = useRef(false);
+  const guessesRef = useRef<Guess[]>([]);
+  const historyEndRef = useRef<HTMLLIElement | null>(null);
 
   useEffect(() =>
   {
-    historyEndRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    historyEndRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [guesses]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
-
   /*
   *****************************************************************************
-  *                               cancelRequest                               *
+  *                               resetGuesser                                *
   * ------------------------------------------------------------------------- *
-  * Aborts the running request so that its answer is never stored.            *
-  * Returns: Nothing because the function aborts the request as a side effect.*
-  *****************************************************************************
-  */
-  const cancelRequest = useCallback((): void =>
-  {
-    generationRef.current++;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    isInFlightRef.current = false;
-    setIsBusy(false);
-  }, []);
-
-  /*
-  *****************************************************************************
-  *                                 addGuess                                  *
-  * ------------------------------------------------------------------------- *
-  * Appends a guess and marks the round as solved when it matches the word.   *
-  * Returns: Nothing because the function updates state as a side effect.     *
-  *****************************************************************************
-  */
-  const addGuess = useCallback((guess: string, explanation = ''): void =>
-  {
-    const text = guess.trim();
-    const word = wordRef.current;
-
-    if (!word || !text) return;
-
-    setGuesses((current) => [...current, { guess: text, explanation }].slice(-MAX_GUESSES_KEPT));
-
-    if (normalizeWord(text) === normalizeWord(word))
-    {
-      isSolvedRef.current = true;
-      setStatus('solved');
-    }
-  }, []);
-
-  /*
-  *****************************************************************************
-  *                              requestGuesses                               *
-  * ------------------------------------------------------------------------- *
-  * Sends the latest unsent drawing to POST /api/guess, one request at a      *
-  * time. A drawing that changed meanwhile is sent after the answer arrived.  *
-  * Returns: Nothing because the function updates refs and state as a side    *
+  * Cancels pending work and clears the guesses of the current round.         *
+  * Returns: Nothing because the function resets refs and state as a side     *
   * effect.                                                                   *
   *****************************************************************************
   */
-  const requestGuesses = useCallback(async (): Promise<void> =>
+  const resetGuesser = useCallback((): void =>
   {
-    if (isInFlightRef.current) return;
-
-    const generation = generationRef.current;
-
-    isInFlightRef.current = true;
-    setIsBusy(true);
-
-    try
-    {
-      while (!isSolvedRef.current && wordRef.current && imageRef.current && imageRef.current !== lastSentRef.current)
-      {
-        const drawing = imageRef.current;
-        const controller = new AbortController();
-
-        abortRef.current = controller;
-        lastSentRef.current = drawing;
-        setError(null);
-
-        try
-        {
-          const response = await fetch(GUESS_ENDPOINT, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ drawing }),
-            signal: controller.signal,
-          });
-
-          if (!response.ok) throw new HttpStatusError(response.status);
-
-          const guess = readGuessText(await response.json());
-
-          if (!guess) throw new Error('Invalid guess response');
-          if (generation !== generationRef.current) return;
-
-          addGuess(guess);
-        }
-        catch (caught: unknown)
-        {
-          if (generation !== generationRef.current) return;
-
-          // A failed drawing may be sent again after the next stroke.
-          lastSentRef.current = null;
-          setError(errorMessageFor(caught, GUESS_ERROR_MESSAGE));
-
-          return;
-        }
-      }
-    }
-    finally
-    {
-      if (generation === generationRef.current)
-      {
-        isInFlightRef.current = false;
-        abortRef.current = null;
-        setIsBusy(false);
-      }
-    }
-  }, [addGuess]);
+    generationRef.current++;
+    abortRef.current?.abort();
+    isInFlightRef.current = false;
+    latestRef.current.checked = latestRef.current.version;
+    guessesRef.current = [];
+    isSolvedRef.current = false;
+    setGuesses([]);
+    setIsBusy(false);
+    setIsSolved(false);
+  }, []);
 
   /*
   *****************************************************************************
   *                                  choose                                   *
   * ------------------------------------------------------------------------- *
   * Locks the chosen word and starts the round.                               *
-  * Returns: Nothing because the function updates state as a side effect.     *
+  * Returns: Nothing because the function updates refs and state as a side    *
+  * effect.                                                                   *
   *****************************************************************************
   */
-  const choose = useCallback((word: string): void =>
+  const choose = (word: string): void =>
   {
-    if (wordRef.current) return;
+    if (selectedWordRef.current) return;
 
-    wordRef.current = word;
+    resetGuesser();
+    roundStartedRef.current = new Date().toISOString();
+    selectedWordRef.current = word;
     setSelectedWord(word);
-    setStatus('drawing');
+    setStatus('Zeichne los! Gemini rät nach deinem ersten Strich.');
 
-    // A drawing made before the word was chosen is sent right away.
-    void requestGuesses();
-  }, [requestGuesses]);
+    // A drawing made before choosing the word counts as unchecked and is sent right away.
+    const latest = latestRef.current;
+    latest.checked = latest.version - (latest.image ? 1 : 0);
+  };
+
+  /*
+  *****************************************************************************
+  *                                 saveRound                                 *
+  * ------------------------------------------------------------------------- *
+  * Stores the current round in the backend.                                  *
+  * Returns: True when the round was saved or nothing had to be saved,        *
+  * otherwise false, so the caller knows whether it may continue.             *
+  *****************************************************************************
+  */
+  const saveRound = async (): Promise<boolean> =>
+  {
+    const word = selectedWordRef.current;
+
+    if (!word) return true;
+
+    try
+    {
+      const response = await fetch(ROUNDS_ENDPOINT,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(
+            {
+              word,
+              image: latestRef.current.image,
+              guesses: guessesRef.current,
+              startedAt: roundStartedRef.current,
+              solved: isSolvedRef.current,
+            },
+          ),
+        });
+
+      if (!response.ok) throw new Error(`Save failed (HTTP ${response.status})`);
+
+      setSaveError(null);
+
+      return true;
+    }
+    catch
+    {
+      setSaveError('Speichern fehlgeschlagen.');
+
+      return false;
+    }
+  };
 
   /*
   *****************************************************************************
   *                                 newRound                                  *
   * ------------------------------------------------------------------------- *
-  * Resets word, drawing, guesses and running requests for the next round.    *
-  * Returns: Nothing because the function resets state as a side effect.      *
+  * Saves the finished round and prepares an empty canvas for the next one.   *
+  * Returns: Nothing because the function resets refs and state as a side     *
+  * effect.                                                                   *
   *****************************************************************************
   */
-  const newRound = useCallback((): void =>
+  const newRound = async (): Promise<void> =>
   {
-    cancelRequest();
-    wordRef.current = null;
-    imageRef.current = null;
-    lastSentRef.current = null;
-    isSolvedRef.current = false;
-    setSelectedWord(null);
-    setImage(null);
-    setGuesses([]);
-    setError(null);
-    setStatus('idle');
+    if (!(await saveRound())) return;
+
+    resetGuesser();
     setCanvasKey((key) => key + 1);
-  }, [cancelRequest]);
+    selectedWordRef.current = null;
+    setSelectedWord(null);
+    setStatus('Wähle ein neues Wort.');
+    setImage(null);
+    latestRef.current.image = null;
+    latestRef.current.version++;
+  };
 
   /*
   *****************************************************************************
   *                            handleDrawingChange                            *
   * ------------------------------------------------------------------------- *
-  * Remembers the latest canvas image and asks Gemini about it.               *
-  * Returns: Nothing because the function updates state as a side effect.     *
+  * Remembers the latest canvas image and marks it as unchecked.              *
+  * Returns: Nothing because the function updates refs and state as a side    *
+  * effect.                                                                   *
   *****************************************************************************
   */
   const handleDrawingChange = useCallback((next: string | null): void =>
   {
-    imageRef.current = next;
+    latestRef.current.image = next;
+    latestRef.current.version++;
     setImage(next);
 
-    if (next === null)
-    {
-      // A cleared canvas must not receive an answer for the old drawing.
-      cancelRequest();
-      lastSentRef.current = null;
-
-      return;
-    }
-
-    void requestGuesses();
-  }, [cancelRequest, requestGuesses]);
+    if (!next) setStatus('Zeichnung gelöscht. Zeichne etwas Neues.');
+  }, []);
 
   /*
   *****************************************************************************
   *                               markFeedback                                *
   * ------------------------------------------------------------------------- *
-  * Stores the feedback of the player for the latest guess.                   *
-  * Returns: Nothing because the function updates state as a side effect.     *
+  * Stores the player's feedback for the latest guess.                        *
+  * Returns: Nothing because the function updates refs and state as a side    *
+  * effect.                                                                   *
   *****************************************************************************
   */
-  const markFeedback = useCallback((feedback: Feedback): void =>
+  const markFeedback = (feedback: Feedback): void =>
   {
-    setGuesses((current) =>
-    {
-      const lastIndex = current.length - 1;
+    const current = guessesRef.current;
 
-      if (lastIndex < 0 || current[lastIndex].feedback) return current;
+    if (!selectedWordRef.current || isSolvedRef.current || !current.length) return;
 
-      return current.map((item, index) => (index === lastIndex ? { ...item, feedback } : item));
-    });
+    const lastIndex = current.length - 1;
+
+    if (current[lastIndex].feedback) return;
+
+    const updated = current.map(
+      (item, index) => (index === lastIndex ? { ...item, feedback } : item),
+    );
+    guessesRef.current = updated;
+    setGuesses(updated);
 
     if (feedback === 'accepted')
     {
       isSolvedRef.current = true;
-      cancelRequest();
-      setStatus('solved');
+      setIsSolved(true);
+      setStatus('🎉 Lösung manuell akzeptiert!');
+      abortRef.current?.abort();
+
+      return;
     }
-  }, [cancelRequest]);
+
+    latestRef.current.version++;
+    setStatus(feedback === 'close'
+      ? 'Richtige Spur! Gemini sucht einen anderen Begriff …'
+      : 'Nicht richtig. Gemini versucht etwas anderes …');
+  };
+
+  /*
+  *****************************************************************************
+  *                               checkDrawing                                *
+  * ------------------------------------------------------------------------- *
+  * Sends a changed drawing to Gemini and stores the new guess.               *
+  * Returns: Nothing because the function updates refs and state as a side    *
+  * effect.                                                                   *
+  *****************************************************************************
+  */
+  const checkDrawing = useCallback(async (): Promise<void> =>
+  {
+    const current = latestRef.current;
+
+    if (!selectedWordRef.current || isSolvedRef.current || !current.image) return;
+    if (current.version === current.checked || isInFlightRef.current) return;
+
+    const { image: imageData, version, checked: previousChecked } = current;
+    const round = generationRef.current;
+    const controller = new AbortController();
+
+    abortRef.current = controller;
+    isInFlightRef.current = true;
+    current.checked = version;
+    setIsBusy(true);
+    setStatus('Gemini betrachtet deine Zeichnung …');
+
+    let hasGuess = false;
+
+    try
+    {
+      const events = requestStream(
+        GUESS_ENDPOINT,
+        { image: imageData, history: buildGuessHistory(guessesRef.current) },
+        controller.signal,
+      );
+
+      for await (const event of events)
+      {
+        if (round !== generationRef.current || controller.signal.aborted) return;
+
+        if (event.type === 'guess')
+        {
+          const guess = event.guess.trim();
+
+          if (!guess)
+          {
+            setStatus('Noch keine Vermutung. Zeichne weiter!');
+
+            return;
+          }
+
+          const isRepeated = guessesRef.current.some(
+            (item) => normalizeWord(item.guess) === normalizeWord(guess),
+          );
+
+          if (isRepeated)
+          {
+            setStatus('Gemini hat einen alten Begriff wiederholt. Warte auf eine neue Zeichnungsänderung oder gib Feedback.');
+
+            return;
+          }
+
+          const nextGuesses = [...guessesRef.current, { guess, explanation: '' }]
+            .slice(-MAX_GUESSES_KEPT);
+
+          guessesRef.current = nextGuesses;
+          setGuesses(nextGuesses);
+          hasGuess = true;
+
+          if (normalizeWord(guess) === normalizeWord(selectedWordRef.current ?? ''))
+          {
+            isSolvedRef.current = true;
+            setIsSolved(true);
+            setStatus('🎉 Richtig geraten!');
+          }
+          else
+          {
+            setStatus('Gemini rät weiter, sobald du weiterzeichnest.');
+          }
+        }
+        else if (event.type === 'text' && hasGuess)
+        {
+          const updated = guessesRef.current.map((item, index, all) => (
+            index === all.length - 1
+              ? { ...item, explanation: item.explanation + event.text }
+              : item
+          ));
+
+          guessesRef.current = updated;
+          setGuesses(updated);
+        }
+      }
+    }
+    catch (error)
+    {
+      if (round === generationRef.current && !controller.signal.aborted)
+      {
+        setStatus(errorMessageFor(failureCode(error)));
+      }
+    }
+    finally
+    {
+      if (round === generationRef.current)
+      {
+        // An aborted request without a stored guess must be retried when the drawing is checked again.
+        if (controller.signal.aborted && !hasGuess) current.checked = previousChecked;
+
+        isInFlightRef.current = false;
+        setIsBusy(false);
+      }
+    }
+  }, []);
+
+  useEffect(() =>
+  {
+    const timer = window.setInterval(() =>
+    {
+      void checkDrawing();
+    }, CHECK_INTERVAL_MS);
+
+    return () =>
+    {
+      window.clearInterval(timer);
+      abortRef.current?.abort();
+    };
+  }, [checkDrawing]);
 
   return {
     selectedWord,
@@ -310,13 +403,13 @@ export function useGuesser(): UseGuesser
     guesses,
     status,
     isBusy,
-    error,
+    isSolved,
+    saveError,
     canvasKey,
     historyEndRef,
     choose,
     newRound,
     handleDrawingChange,
-    addGuess,
     markFeedback,
   };
 }

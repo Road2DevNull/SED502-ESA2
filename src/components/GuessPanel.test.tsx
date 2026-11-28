@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { createRef } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import type { ComponentProps } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { GuessPanelProps } from './GuessPanel';
 import GuessPanel from './GuessPanel';
 
 /*
@@ -14,16 +14,16 @@ import GuessPanel from './GuessPanel';
 * Returns: Nothing because the function renders into the test document.     *
 *****************************************************************************
 */
-function renderPanel(overrides: Partial<GuessPanelProps> = {}): void
+function renderPanel(overrides: Partial<ComponentProps<typeof GuessPanel>> = {}): void
 {
   render(
     <GuessPanel
       guesses={[]}
-      status="drawing"
+      status="Zeichne los!"
       isBusy={false}
-      error={null}
+      isSolved={false}
+      onFeedback={vi.fn()}
       hasSelectedWord
-      hasDrawing={false}
       historyEndRef={createRef<HTMLLIElement>()}
       {...overrides}
     />,
@@ -41,39 +41,40 @@ describe('GuessPanel', () =>
   {
     renderPanel();
 
-    expect(screen.getByRole('status').textContent).toBe('Zeichne deinen ersten Strich, dann rät Gemini.');
-    expect(screen.getByText(/Noch keine Vermutung/)).toBeTruthy();
+    expect(screen.queryByText(/Zeichne deinen ersten Strich/)).toBeNull();
+    expect(screen.queryByRole('list')).toBeNull();
   });
 
   it('shows the loading state', () =>
   {
-    renderPanel({ isBusy: true, hasDrawing: true });
+    renderPanel({ isBusy: true });
 
-    expect(screen.getByRole('status').textContent).toBe('Gemini betrachtet deine Zeichnung …');
+    expect(screen.getByText(/ANALYSIERT/)).toBeTruthy();
   });
 
-  it('shows the error message as alert', () =>
+  it('reports feedback for the latest guess', () =>
   {
-    renderPanel({ error: 'Ein Fehler' });
+    const onFeedback = vi.fn();
+    renderPanel({ guesses: [{ guess: 'Katze', explanation: '' }], onFeedback });
 
-    expect(screen.getByRole('alert').textContent).toBe('Ein Fehler');
+    fireEvent.click(screen.getByRole('button', { name: 'Falsch' }));
+    expect(onFeedback).toHaveBeenCalledWith('wrong');
   });
 
   it('lists all guesses in order', () =>
   {
     renderPanel({
-      hasDrawing: true,
       guesses: [{ guess: 'Katze', explanation: '' }, { guess: 'Hund', explanation: '' }],
     });
 
-    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Katze', 'Hund']);
-    expect(screen.queryByText(/Noch keine Vermutung/)).toBeNull();
+    expect(screen.getAllByRole('listitem').map((item) => within(item).getByRole('strong').textContent)).toEqual(['Katze', 'Hund']);
   });
 
   it('announces a solved round', () =>
   {
-    renderPanel({ status: 'solved', hasDrawing: true, guesses: [{ guess: 'Giraffe', explanation: '' }] });
+    renderPanel({ isSolved: true, guesses: [{ guess: 'Giraffe', explanation: '' }] });
 
-    expect(screen.getByRole('status').textContent).toBe('Gemini hat dein Wort erraten!');
+    expect(screen.getByRole('heading', { name: 'Erwischt!' })).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 });

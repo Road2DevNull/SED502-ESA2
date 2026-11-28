@@ -1,49 +1,33 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 
-import { errorMessageFor, HttpStatusError } from '../errorMessages';
+import { ApiFailure, failureCode, isRecord, readErrorCode } from '../apiUtils';
+import { errorMessageFor } from '../errorMessages';
 import type { Round } from '../types';
 
 const ROUNDS_ENDPOINT = '/api/rounds';
-const LOAD_ERROR_MESSAGE = 'Der Verlauf konnte nicht geladen werden.';
-const SAVE_ERROR_MESSAGE = 'Die Runde konnte nicht gespeichert werden.';
 
-export type RoundsStatus = 'loading' | 'success' | 'error';
-
-export type UseRounds =
+type RoundsResult =
 {
   rounds: Round[];
-  status: RoundsStatus;
   error: string | null;
-  saveRound: (round: Round) => Promise<boolean>;
 };
-
-/*
-*****************************************************************************
-*                                isRecord                                   *
-* ------------------------------------------------------------------------- *
-* Tells whether an unknown value is a plain object.                         *
-* Returns: True for plain objects so properties can be read safely.         *
-*****************************************************************************
-*/
-function isRecord(value: unknown): value is Record<string, unknown>
-{
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /*
 *****************************************************************************
 *                                  isRound                                  *
 * ------------------------------------------------------------------------- *
 * Checks whether an unknown value has the shape of a stored round.          *
-* Returns: True when the value can be used as a round.                      *
+* Returns: True or false so the value can be narrowed to a round.           *
 *****************************************************************************
 */
 function isRound(value: unknown): value is Round
 {
   return isRecord(value)
+    && typeof value.id === 'string'
     && typeof value.word === 'string'
-    && typeof value.startedAt === 'string'
+    && typeof value.finishedAt === 'string'
     && typeof value.solved === 'boolean'
+    && typeof value.hasImage === 'boolean'
     && Array.isArray(value.guesses)
     && value.guesses.every(
       (guess: unknown) => isRecord(guess) && typeof guess.guess === 'string',
@@ -52,87 +36,69 @@ function isRound(value: unknown): value is Round
 
 /*
 *****************************************************************************
-*                                 useRounds                                 *
+*                                parseRounds                                *
 * ------------------------------------------------------------------------- *
-* Loads and saves rounds and tracks loading, success and error states.      *
-* Returns: The rounds, the status, an error message and a save function so  *
-* the history page can render them.                                         *
+* Validates the unknown rounds response of the backend.                     *
+* Returns: The validated rounds so the history only renders trusted data.   *
 *****************************************************************************
 */
-export function useRounds(): UseRounds
+function parseRounds(data: unknown): Round[]
 {
-  const [rounds, setRounds] = useState<Round[]>([]);
-  const [status, setStatus] = useState<RoundsStatus>('loading');
-  const [error, setError] = useState<string | null>(null);
+  if (!Array.isArray(data) || !data.every(isRound))
+  {
+    throw new ApiFailure('invalid_stream');
+  }
+
+  return data;
+}
+
+/*
+*****************************************************************************
+*                                 useRounds                                 *
+* ------------------------------------------------------------------------- *
+* Loads the stored rounds and tracks the loading and error states.          *
+* Returns: The rounds, the error message and the loading flag so the        *
+* history page can render them.                                             *
+*****************************************************************************
+*/
+export function useRounds()
+{
+  const [result, setResult] = useState<RoundsResult | null>(null);
 
   useEffect(() =>
   {
     const controller = new AbortController();
 
     fetch(ROUNDS_ENDPOINT, { signal: controller.signal })
+      .catch(() =>
+      {
+        throw new ApiFailure('network');
+      })
       .then(async (response) =>
       {
-        if (!response.ok) throw new HttpStatusError(response.status);
+        if (!response.ok) throw new ApiFailure(await readErrorCode(response));
 
-        const data: unknown = await response.json();
+        const data: unknown = await response.json().catch(() => null);
 
-        if (!Array.isArray(data) || !data.every(isRound))
-        {
-          throw new Error('Invalid rounds response');
-        }
-
-        return data;
+        return parseRounds(data);
       })
-      .then((loaded) =>
+      .then((rounds) =>
+      {
+        if (!controller.signal.aborted) setResult({ rounds, error: null });
+      })
+      .catch((reason: unknown) =>
       {
         if (controller.signal.aborted) return;
 
-        setRounds(loaded);
-        setStatus('success');
-      })
-      .catch((error: unknown) =>
-      {
-        if (controller.signal.aborted) return;
-
-        setError(errorMessageFor(error, LOAD_ERROR_MESSAGE));
-        setStatus('error');
+        setResult({ rounds: [], error: errorMessageFor(failureCode(reason)) });
       });
 
     return () => controller.abort();
   }, []);
 
-  /*
-  *****************************************************************************
-  *                                 saveRound                                 *
-  * ------------------------------------------------------------------------- *
-  * Sends a finished round to the server and appends it to the list.          *
-  * Returns: A promise with true when the round was stored, otherwise false   *
-  * so the caller can react to the failure.                                   *
-  *****************************************************************************
-  */
-  const saveRound = useCallback(async (round: Round): Promise<boolean> =>
-  {
-    try
-    {
-      const response = await fetch(ROUNDS_ENDPOINT,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(round),
-        });
-
-      if (!response.ok) throw new HttpStatusError(response.status);
-
-      setRounds((current) => [...current, round]);
-      setError(null);
-      return true;
-    }
-    catch (error: unknown)
-    {
-      setError(errorMessageFor(error, SAVE_ERROR_MESSAGE));
-      return false;
-    }
-  }, []);
-
-  return { rounds, status, error, saveRound };
+  return {
+    rounds: result?.rounds ?? [],
+    error: result?.error ?? null,
+    isLoading: result === null,
+  };
 }

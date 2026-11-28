@@ -1,7 +1,5 @@
 export type Feedback = 'close' | 'wrong' | 'accepted';
 
-export type GuessStatus = 'idle' | 'drawing' | 'solved';
-
 export type Guess =
 {
   guess: string;
@@ -11,11 +9,27 @@ export type Guess =
 
 export type Round =
 {
+  id: string;
   word: string;
-  startedAt: string;
+  startedAt: string | null;
+  finishedAt: string;
   solved: boolean;
   guesses: Guess[];
+  hasImage: boolean;
 };
+
+export type CoachFeedback =
+{
+  strengths: string;
+  tips: string[];
+};
+
+export type CoachState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'streaming'; grade: number; text: string }
+  | { status: 'success'; grade: number; text: string }
+  | { status: 'error'; message: string };
 
 export type WordInfo =
 {
@@ -24,27 +38,3 @@ export type WordInfo =
   definition: string;
   example: string | null;
 };
-
-export type BrushSize = 2 | 6 | 12 | 24;
-
-export type BrushColor =
-{
-  name: string;
-  value: string;
-};
-
-export type BrushTool = 'brush' | 'eraser';
-
-export type CoachResult =
-{
-  grade: number;
-  strengths: string;
-  tips: string[];
-};
-
-export type CoachState =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'streaming'; text: string }
-  | { status: 'success'; result: CoachResult; text: string }
-  | { status: 'error'; message: string };

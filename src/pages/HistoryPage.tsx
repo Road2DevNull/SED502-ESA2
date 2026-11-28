@@ -1,38 +1,37 @@
+import HistoryCard from '../components/HistoryCard';
+import { usePageMeta } from '../hooks/usePageMeta';
 import { useRounds } from '../hooks/useRounds';
 
 /*
 *****************************************************************************
-*                               HistoryPage                                 *
+*                                HistoryPage                                *
 * ------------------------------------------------------------------------- *
-* Renders the stored rounds with loading, success and error states.         *
-* Returns: The page JSX so React can render the history view.               *
+* Renders all finished rounds with loading and error states.                *
+* Returns: The page JSX so the router can show the history route.           *
 *****************************************************************************
 */
 export default function HistoryPage()
 {
-  const { rounds, status, error } = useRounds();
+  const { rounds, error, isLoading } = useRounds();
+  const visibleRounds = rounds.filter((round) => round.guesses.length > 0);
+
+  usePageMeta('Verlauf | pAIn-t', 'Alle abgeschlossenen Runden mit Zeichnung und Gemini-Vermutungen.');
 
   return (
-    <section className="page">
-      <h2>Verlauf</h2>
-      {status === 'loading' && <p role="status">Verlauf wird geladen …</p>}
-      {status === 'error' && <p role="alert">{error}</p>}
-      {status === 'success' && rounds.length === 0 && (
-        <p>Noch keine Runden gespielt.</p>
+    <section className="history-page">
+      <span className="eyebrow">DEIN ZEICHENARCHIV</span>
+      <h1>Dein <span>Verlauf.</span></h1>
+      <p>Abgeschlossene Runden mit Zeichnung und allen Gemini-Vermutungen. Die Daten bleiben lokal auf deinem Backend.</p>
+
+      {isLoading && <p role="status">Lade Verlauf …</p>}
+      {error && <p role="alert">{error}</p>}
+      {!isLoading && !error && visibleRounds.length === 0 && (
+        <p>Noch keine abgeschlossenen Runden. Zeichne etwas und klicke auf „Neue Runde“.</p>
       )}
-      {status === 'success' && rounds.length > 0 && (
-        <ul className="history-list">
-          {rounds.map((round) => (
-            <li key={`${round.startedAt}-${round.word}`}>
-              {round.word}
-              {' · '}
-              {round.solved ? 'gelöst' : 'nicht gelöst'}
-              {' · '}
-              {round.guesses.length} Tipps
-            </li>
-          ))}
-        </ul>
-      )}
+
+      <div className="history-grid">
+        {visibleRounds.map((round) => <HistoryCard key={round.id} round={round} />)}
+      </div>
     </section>
   );
 }

@@ -1,216 +1,198 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import type { Request, Response } from 'express';
 
-import { isRecord } from './validation.ts';
-import type { ErrorResponse, StoredGuess, StoredRound } from './types.ts';
+import { sendJsonError } from './gemini.ts';
+import type { RoundGuess, RoundInput } from './types.ts';
+import { isRecord, parseRoundInput } from './validation.ts';
 
-const DATA_DIRECTORY = path.resolve(process.cwd(), 'data');
-const ROUNDS_FILE = path.join(DATA_DIRECTORY, 'rounds.json');
-const MAX_STORED_ROUNDS = 200;
-const MAX_GUESSES_PER_ROUND = 30;
-const MAX_TEXT_LENGTH = 500;
-const FEEDBACK_VALUES: readonly string[] = ['close', 'wrong', 'accepted'];
+export type RoundRecord = {
+  id: string;
+  word: string;
+  startedAt: string | null;
+  finishedAt: string;
+  solved: boolean;
+  guesses: RoundGuess[];
+  hasImage: boolean;
+};
 
-const INVALID_ROUND_MESSAGE = 'Die Runde ist ungültig.';
-const STORAGE_ERROR_MESSAGE = 'Der Verlauf konnte nicht gespeichert werden.';
-
-// Serializes writes so concurrent POSTs cannot overwrite each other.
-let writeQueue: Promise<unknown> = Promise.resolve();
+const STORE_DIR = fileURLToPath(new URL('../data/', import.meta.url));
+const ROUNDS_DIR = path.join(STORE_DIR, 'rounds');
+const IMAGES_DIR = path.join(STORE_DIR, 'images');
+const ID_PATTERN = /^[a-f0-9-]{36}$/;
+const JSON_SUFFIX = '.json';
+const IMAGE_SUFFIX = '.jpg';
+const DATA_URL_PREFIX = /^data:image\/jpeg;base64,/;
 
 /*
 *****************************************************************************
-*                               isShortText                                 *
+*                               isRoundRecord                               *
 * ------------------------------------------------------------------------- *
-* Checks for a non-empty string within the length limit.                    *
-* Returns: True when the value is a usable short string.                    *
+* Checks whether a parsed file has the fields that the history list needs.  *
+* Returns: True or false so the file content can be narrowed.               *
 *****************************************************************************
 */
-function isShortText(value: unknown): value is string
+function isRoundRecord(value: unknown): value is RoundRecord
 {
-  return typeof value === 'string' && value.length > 0 && value.length <= MAX_TEXT_LENGTH;
+  return isRecord(value)
+    && typeof value.id === 'string'
+    && typeof value.word === 'string'
+    && typeof value.finishedAt === 'string'
+    && Array.isArray(value.guesses);
 }
 
 /*
 *****************************************************************************
-*                               isFeedback                                  *
+*                               readRoundFile                               *
 * ------------------------------------------------------------------------- *
-* Checks whether a value is one of the known feedback values.               *
-* Returns: True so the value can be used as feedback.                       *
+* Reads one stored round. Broken files are skipped so one bad file does not *
+* hide the whole history.                                                   *
+* Returns: The stored round or null when the file cannot be used.           *
 *****************************************************************************
 */
-function isFeedback(value: unknown): value is NonNullable<StoredGuess['feedback']>
+async function readRoundFile(name: string): Promise<RoundRecord | null>
 {
-  return typeof value === 'string' && FEEDBACK_VALUES.includes(value);
-}
-
-/*
-*****************************************************************************
-*                               parseGuess                                  *
-* ------------------------------------------------------------------------- *
-* Validates one guess of a round.                                           *
-* Returns: The cleaned guess, or null when the value is invalid.            *
-*****************************************************************************
-*/
-function parseGuess(value: unknown): StoredGuess | null
-{
-  if (!isRecord(value) || !isShortText(value.guess)) return null;
-
-  const explanation = value.explanation ?? '';
-
-  if (typeof explanation !== 'string' || explanation.length > MAX_TEXT_LENGTH) return null;
-
-  if (value.feedback === undefined) return { guess: value.guess, explanation };
-
-  if (!isFeedback(value.feedback)) return null;
-
-  return { guess: value.guess, explanation, feedback: value.feedback };
-}
-
-/*
-*****************************************************************************
-*                               parseRound                                  *
-* ------------------------------------------------------------------------- *
-* Validates a request body or stored entry as a round.                      *
-* Returns: The cleaned round, or null when the value is invalid.            *
-*****************************************************************************
-*/
-export function parseRound(value: unknown): StoredRound | null
-{
-  if (!isRecord(value)) return null;
-  if (!isShortText(value.word) || !isShortText(value.startedAt)) return null;
-  if (typeof value.solved !== 'boolean' || !Array.isArray(value.guesses)) return null;
-  if (value.guesses.length > MAX_GUESSES_PER_ROUND) return null;
-
-  const guesses: StoredGuess[] = [];
-
-  for (const item of value.guesses)
+  try
   {
-    const guess = parseGuess(item);
+    const parsed: unknown = JSON.parse(await readFile(path.join(ROUNDS_DIR, name), 'utf8'));
 
-    if (!guess) return null;
+    return isRoundRecord(parsed) ? parsed : null;
+  }
+  catch
+  {
+    return null;
+  }
+}
 
-    guesses.push(guess);
+/*
+*****************************************************************************
+*                                 getRounds                                 *
+* ------------------------------------------------------------------------- *
+* Handles GET /api/rounds and returns the stored rounds, newest first.      *
+* Returns: Nothing because the result is sent through the response object.  *
+*****************************************************************************
+*/
+export async function getRounds(_req: Request, res: Response): Promise<void>
+{
+  try
+  {
+    await mkdir(ROUNDS_DIR, { recursive: true });
+
+    const names = (await readdir(ROUNDS_DIR)).filter(
+      (name) => name.endsWith(JSON_SUFFIX) && ID_PATTERN.test(name.slice(0, -JSON_SUFFIX.length)),
+    );
+    const records = await Promise.all(names.map(readRoundFile));
+    const rounds = records
+      .filter((record): record is RoundRecord => record !== null)
+      .sort((a, b) => b.finishedAt.localeCompare(a.finishedAt));
+
+    res.json(rounds);
+  }
+  catch (error)
+  {
+    console.error('Verlauf lesen:', error);
+    sendJsonError(res, 500, 'read_failed');
+  }
+}
+
+/*
+*****************************************************************************
+*                              getRoundImage                                *
+* ------------------------------------------------------------------------- *
+* Handles GET /api/rounds/:id/image and sends the stored JPEG.              *
+* Returns: Nothing because the result is sent through the response object.  *
+*****************************************************************************
+*/
+export async function getRoundImage(req: Request, res: Response): Promise<void>
+{
+  const id = req.params.id;
+
+  if (typeof id !== 'string' || !ID_PATTERN.test(id))
+  {
+    sendJsonError(res, 400, 'invalid_request');
+    return;
   }
 
+  const file = path.join(IMAGES_DIR, `${id}${IMAGE_SUFFIX}`);
+
+  try
+  {
+    await stat(file);
+    res.type('jpeg').sendFile(file);
+  }
+  catch
+  {
+    sendJsonError(res, 404, 'not_found');
+  }
+}
+
+/*
+*****************************************************************************
+*                              buildRecord                                  *
+* ------------------------------------------------------------------------- *
+* Creates the stored record for a finished round.                           *
+* Returns: The record that is written to the rounds folder.                 *
+*****************************************************************************
+*/
+function buildRecord(id: string, input: RoundInput): RoundRecord
+{
   return {
-    word: value.word,
-    startedAt: value.startedAt,
-    solved: value.solved,
-    guesses,
+    id,
+    word: input.word,
+    startedAt: input.startedAt,
+    finishedAt: new Date().toISOString(),
+    solved: input.solved,
+    guesses: input.guesses,
+    hasImage: input.image !== null,
   };
 }
 
 /*
 *****************************************************************************
-*                               readRounds                                  *
+*                                postRound                                  *
 * ------------------------------------------------------------------------- *
-* Reads the stored rounds from the JSON file.                               *
-* Returns: The valid stored rounds, or an empty list when no file exists.   *
+* Handles POST /api/rounds. The image is written before the record, and the *
+* record is renamed into place, so an incomplete round is never listed.     *
+* Returns: Nothing because the result is sent through the response object.  *
 *****************************************************************************
 */
-async function readRounds(): Promise<StoredRound[]>
+export async function postRound(req: Request, res: Response): Promise<void>
 {
-  let content: string;
+  const input = parseRoundInput(req.body);
 
-  try
+  if (!input)
   {
-    content = await readFile(ROUNDS_FILE, 'utf8');
-  }
-  catch (error: unknown)
-  {
-    if (isRecord(error) && error.code === 'ENOENT') return [];
-
-    throw error;
-  }
-
-  const data: unknown = JSON.parse(content);
-
-  if (!Array.isArray(data)) return [];
-
-  return data.map(parseRound).filter((round): round is StoredRound => round !== null);
-}
-
-/*
-*****************************************************************************
-*                               writeRounds                                 *
-* ------------------------------------------------------------------------- *
-* Writes the rounds atomically through a temporary file.                    *
-* Returns: Nothing because the function writes the file as a side effect.   *
-*****************************************************************************
-*/
-async function writeRounds(rounds: StoredRound[]): Promise<void>
-{
-  const temporaryFile = `${ROUNDS_FILE}.tmp`;
-
-  await mkdir(DATA_DIRECTORY, { recursive: true });
-  await writeFile(temporaryFile, JSON.stringify(rounds, null, 2), 'utf8');
-  await rename(temporaryFile, ROUNDS_FILE);
-}
-
-/*
-*****************************************************************************
-*                              handleGetRounds                              *
-* ------------------------------------------------------------------------- *
-* Answers GET /api/rounds with all stored rounds.                           *
-* Returns: Nothing because the function sends the response as a side effect.*
-*****************************************************************************
-*/
-export async function handleGetRounds(
-  _request: Request,
-  response: Response<StoredRound[] | ErrorResponse>,
-): Promise<void>
-{
-  try
-  {
-    response.status(200).json(await readRounds());
-  }
-  catch (error: unknown)
-  {
-    console.error('Reading rounds failed:', error instanceof Error ? error.message : 'unbekannter Fehler');
-    response.status(500).json({ error: STORAGE_ERROR_MESSAGE });
-  }
-}
-
-/*
-*****************************************************************************
-*                              handlePostRound                              *
-* ------------------------------------------------------------------------- *
-* Answers POST /api/rounds by validating and storing one round.             *
-* Returns: Nothing because the function sends the response as a side effect.*
-*****************************************************************************
-*/
-export async function handlePostRound(
-  request: Request,
-  response: Response<StoredRound | ErrorResponse>,
-): Promise<void>
-{
-  const round = parseRound(request.body);
-
-  if (!round)
-  {
-    response.status(400).json({ error: INVALID_ROUND_MESSAGE });
+    sendJsonError(res, 400, 'invalid_request');
     return;
   }
 
-  const job = writeQueue.then(async () =>
-  {
-    const rounds = await readRounds();
-
-    await writeRounds([...rounds, round].slice(-MAX_STORED_ROUNDS));
-  });
-
-  writeQueue = job.catch(() => undefined);
+  const id = randomUUID();
 
   try
   {
-    await job;
-    response.status(201).json(round);
+    await mkdir(ROUNDS_DIR, { recursive: true });
+    await mkdir(IMAGES_DIR, { recursive: true });
+
+    if (input.image !== null)
+    {
+      const imageData = input.image.replace(DATA_URL_PREFIX, '');
+
+      await writeFile(path.join(IMAGES_DIR, `${id}${IMAGE_SUFFIX}`), Buffer.from(imageData, 'base64'), { flag: 'wx' });
+    }
+
+    const target = path.join(ROUNDS_DIR, `${id}${JSON_SUFFIX}`);
+    const temporary = `${target}.tmp`;
+
+    await writeFile(temporary, JSON.stringify(buildRecord(id, input), null, 2), { flag: 'wx' });
+    await rename(temporary, target);
+    res.status(201).json({ id });
   }
-  catch (error: unknown)
+  catch (error)
   {
-    console.error('Storing round failed:', error instanceof Error ? error.message : 'unbekannter Fehler');
-    response.status(500).json({ error: STORAGE_ERROR_MESSAGE });
+    console.error('Verlauf speichern:', error);
+    sendJsonError(res, 500, 'save_failed');
   }
 }

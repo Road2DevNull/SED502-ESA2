@@ -4,6 +4,7 @@ import { errorMessageFor, HttpStatusError } from '../errorMessages';
 import type { WordInfo } from '../types';
 
 const WORD_INFO_ENDPOINT = '/api/word-info';
+const NO_ENTRY_MESSAGE = 'Kein Eintrag zu dem gewählten Wort!';
 const LOAD_ERROR_MESSAGE = 'Die Wortinfo konnte nicht geladen werden.';
 
 export type WordInfoStatus = 'loading' | 'success' | 'error';
@@ -88,6 +89,13 @@ export function useWordInfo(word: string): UseWordInfo
         const response = await fetch(`${WORD_INFO_ENDPOINT}?word=${encodeURIComponent(word)}`, {
           signal: controller.signal,
         });
+
+        // The lookup endpoint rejects some generated suggestions before querying the dictionary.
+        if (response.status === 400 || response.status === 404)
+        {
+          setResult({ requestKey, info: null, error: NO_ENTRY_MESSAGE });
+          return;
+        }
 
         if (!response.ok) throw new HttpStatusError(response.status);
 

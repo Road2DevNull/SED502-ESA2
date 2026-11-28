@@ -1,69 +1,77 @@
 import { describe, expect, it } from 'vitest';
+import {
+  isValidCanvasImage,
+  MAX_CANVAS_IMAGE_LENGTH,
+  MAX_GUESS_LENGTH,
+  MAX_HISTORY_ENTRIES,
+  parseHistory,
+} from './validation.ts';
 
-import { parseCoachGrade, validateGuessBody } from './validation.ts';
+const SMALL_PNG = 'data:image/png;base64,iVBORw0KGgo=';
 
-const PNG_DATA_URL = 'data:image/png;base64,iVBORw0KGgo=';
-const OVERSIZED_DATA_URL = `data:image/png;base64,${'A'.repeat(2_800_000)}`;
-
-describe('validateGuessBody', () =>
+describe('isValidCanvasImage', () =>
 {
-  it('accepts a PNG data URL and returns its MIME type and data', () =>
+  it('accepts a PNG or JPEG data URL', () =>
   {
-    expect(validateGuessBody({ drawing: PNG_DATA_URL })).toEqual({
-      isValid: true,
-      mimeType: 'image/png',
-      data: 'iVBORw0KGgo=',
-    });
+    expect(isValidCanvasImage(SMALL_PNG)).toBe(true);
+    expect(isValidCanvasImage('data:image/jpeg;base64,/9j/4AAQ')).toBe(true);
   });
 
-  it('rejects a body without a drawing string', () =>
+  it('rejects other image types and non-strings', () =>
   {
-    expect(validateGuessBody({})).toMatchObject({ isValid: false });
-    expect(validateGuessBody(null)).toMatchObject({ isValid: false });
+    expect(isValidCanvasImage('data:image/gif;base64,R0lGOD')).toBe(false);
+    expect(isValidCanvasImage('https://example.com/a.png')).toBe(false);
+    expect(isValidCanvasImage(42)).toBe(false);
   });
 
-  it('rejects image types that are not PNG, JPEG or WebP', () =>
+  it('rejects images above the size limit', () =>
   {
-    expect(validateGuessBody({ drawing: 'data:image/gif;base64,R0lGOA==' })).toMatchObject({ isValid: false });
-  });
+    const oversized = `data:image/png;base64,${'A'.repeat(MAX_CANVAS_IMAGE_LENGTH)}`;
 
-  it('rejects text that is not a base64 data URL', () =>
-  {
-    expect(validateGuessBody({ drawing: 'data:image/png;base64,' })).toMatchObject({ isValid: false });
-    expect(validateGuessBody({ drawing: 'https://example.com/image.png' })).toMatchObject({ isValid: false });
-  });
-
-  it('rejects drawings whose decoded size exceeds the limit', () =>
-  {
-    expect(validateGuessBody({ drawing: OVERSIZED_DATA_URL })).toMatchObject({
-      isValid: false,
-      error: 'Die Zeichnung ist zu groß (maximal 2 MB).',
-    });
+    expect(isValidCanvasImage(oversized)).toBe(false);
   });
 });
 
-describe('parseCoachGrade', () =>
+describe('parseHistory', () =>
 {
-  it('accepts a grade from 1 to 6 with strengths and tips', () =>
+  it('returns an empty list when no history was sent', () =>
   {
-    expect(parseCoachGrade('{"grade":2,"strengths":"Gute Linien.","tips":["Mehr Kontrast"]}')).toEqual({
-      grade: 2,
-      strengths: 'Gute Linien.',
-      tips: ['Mehr Kontrast'],
-    });
+    expect(parseHistory(undefined)).toEqual([]);
   });
 
-  it('rejects grades outside 1 to 6 and non-integer grades', () =>
+  it('keeps valid entries with and without feedback', () =>
   {
-    expect(parseCoachGrade('{"grade":0,"strengths":"x","tips":[]}')).toBeNull();
-    expect(parseCoachGrade('{"grade":7,"strengths":"x","tips":[]}')).toBeNull();
-    expect(parseCoachGrade('{"grade":2.5,"strengths":"x","tips":[]}')).toBeNull();
+    expect(parseHistory([
+      { guess: 'Himmel' },
+      { guess: 'Wolke', feedback: 'close' },
+    ])).toEqual([
+      { guess: 'Himmel' },
+      { guess: 'Wolke', feedback: 'close' },
+    ]);
   });
 
-  it('rejects text that is not JSON or lacks the tips array', () =>
+  it('rejects a history longer than the limit', () =>
   {
-    expect(parseCoachGrade('Note: 2')).toBeNull();
-    expect(parseCoachGrade('{"grade":2,"strengths":"x"}')).toBeNull();
-    expect(parseCoachGrade('{"grade":2,"strengths":"x","tips":[""]}')).toBeNull();
+    const history = Array.from({ length: MAX_HISTORY_ENTRIES + 1 }, () => ({ guess: 'Sonne' }));
+
+    expect(parseHistory(history)).toBeNull();
+  });
+
+  it('accepts a history exactly at the limit', () =>
+  {
+    const history = Array.from({ length: MAX_HISTORY_ENTRIES }, () => ({ guess: 'Sonne' }));
+
+    expect(parseHistory(history)).toHaveLength(MAX_HISTORY_ENTRIES);
+  });
+
+  it('rejects a guess longer than the limit', () =>
+  {
+    expect(parseHistory([{ guess: 'a'.repeat(MAX_GUESS_LENGTH + 1) }])).toBeNull();
+  });
+
+  it('rejects unknown feedback values and non-array payloads', () =>
+  {
+    expect(parseHistory([{ guess: 'Himmel', feedback: 'maybe' }])).toBeNull();
+    expect(parseHistory({ guess: 'Himmel' })).toBeNull();
   });
 });

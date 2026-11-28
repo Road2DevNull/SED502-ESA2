@@ -1,128 +1,101 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-
-import type { Round } from '../types';
+import { errorMessageFor } from '../errorMessages';
 import { useRounds } from './useRounds';
 
-const ROUND: Round =
-{
+const validRound = {
+  id: 'round-1',
   word: 'Giraffe',
-  startedAt: '2026-11-24T14:00:00.000Z',
+  finishedAt: '2025-01-01T10:00:00.000Z',
   solved: true,
-  guesses: [{ guess: 'Giraffe', explanation: '' }],
+  hasImage: false,
+  guesses: [{ guess: 'Pferd' }, { guess: 'Giraffe' }],
 };
 
-/*
-*****************************************************************************
-*                               mockResponse                                *
-* ------------------------------------------------------------------------- *
-* Builds a minimal fetch response for the tests.                            *
-* Returns: A response-like object with the given status and JSON body.      *
-*****************************************************************************
-*/
-function mockResponse(body: unknown, ok = true): Response
+function stubRoundsResponse(response: Response): ReturnType<typeof vi.fn>
 {
-  return { ok, status: ok ? 200 : 500, json: async () => body } as Response;
+  const fetchMock = vi.fn(async () => response);
+
+  vi.stubGlobal('fetch', fetchMock);
+
+  return fetchMock;
 }
 
 afterEach(() =>
 {
-  cleanup();
   vi.unstubAllGlobals();
 });
 
 describe('useRounds', () =>
 {
-  it('starts loading and then reports success with the rounds', async () =>
+  it('starts loading and then returns the stored rounds', async () =>
   {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResponse([ROUND])));
+    const fetchMock = stubRoundsResponse(Response.json([validRound]));
 
     const { result } = renderHook(() => useRounds());
 
-    expect(result.current.status).toBe('loading');
+    expect(result.current.isLoading).toBe(true);
+    expect(result.current.rounds).toEqual([]);
 
-    await waitFor(() => expect(result.current.status).toBe('success'));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-    expect(result.current.rounds).toEqual([ROUND]);
+    expect(result.current.rounds).toEqual([validRound]);
     expect(result.current.error).toBeNull();
+    expect(fetchMock).toHaveBeenCalledWith('/api/rounds', expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
-  it('reports an error when the server is not reachable', async () =>
+  it('maps a failed response to the message of its error code', async () =>
   {
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('network')));
+    stubRoundsResponse(Response.json({ error: 'internal_error' }, { status: 500 }));
 
     const { result } = renderHook(() => useRounds());
 
-    await waitFor(() => expect(result.current.status).toBe('error'));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
 
     expect(result.current.rounds).toEqual([]);
-    expect(result.current.error).not.toBeNull();
+    expect(result.current.error).toBe(errorMessageFor('internal_error'));
   });
 
-  it('reports an error for a non-ok response', async () =>
+  it('reports a network failure as an unreachable server', async () =>
   {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResponse({ error: 'x' }, false)));
-
-    const { result } = renderHook(() => useRounds());
-
-    await waitFor(() => expect(result.current.status).toBe('error'));
-  });
-
-  it('reports an error for a malformed response', async () =>
-  {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResponse([{ word: 1 }])));
-
-    const { result } = renderHook(() => useRounds());
-
-    await waitFor(() => expect(result.current.status).toBe('error'));
-  });
-
-  it('saves a round and appends it to the list', async () =>
-  {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(mockResponse([]))
-      .mockResolvedValueOnce(mockResponse(ROUND));
-
-    vi.stubGlobal('fetch', fetchMock);
-
-    const { result } = renderHook(() => useRounds());
-
-    await waitFor(() => expect(result.current.status).toBe('success'));
-
-    let isSaved = false;
-
-    await act(async () =>
+    vi.stubGlobal('fetch', vi.fn(async () =>
     {
-      isSaved = await result.current.saveRound(ROUND);
-    });
-
-    expect(isSaved).toBe(true);
-    expect(result.current.rounds).toEqual([ROUND]);
-    expect(fetchMock).toHaveBeenLastCalledWith('/api/rounds', expect.objectContaining({ method: 'POST' }));
-  });
-
-  it('returns false and sets an error when saving fails', async () =>
-  {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(mockResponse([]))
-      .mockResolvedValueOnce(mockResponse({ error: 'x' }, false));
-
-    vi.stubGlobal('fetch', fetchMock);
+      throw new TypeError('Failed to fetch');
+    }));
 
     const { result } = renderHook(() => useRounds());
 
-    await waitFor(() => expect(result.current.status).toBe('success'));
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-    let isSaved = true;
+    expect(result.current.error).toBe(errorMessageFor('network'));
+  });
 
-    await act(async () =>
-    {
-      isSaved = await result.current.saveRound(ROUND);
-    });
+  it.each([
+    ['a non-array body', { rounds: [validRound] }],
+    ['a round without an id', [{ ...validRound, id: undefined }]],
+    ['a guess without text', [{ ...validRound, guesses: [{ guess: 7 }] }]],
+  ])('rejects %s as an invalid stream', async (_label, body) =>
+  {
+    stubRoundsResponse(Response.json(body));
 
-    expect(isSaved).toBe(false);
+    const { result } = renderHook(() => useRounds());
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
     expect(result.current.rounds).toEqual([]);
-    expect(result.current.error).not.toBeNull();
+    expect(result.current.error).toBe(errorMessageFor('invalid_stream'));
+  });
+
+  it('accepts an empty history without an error', async () =>
+  {
+    stubRoundsResponse(Response.json([]));
+
+    const { result } = renderHook(() => useRounds());
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.rounds).toEqual([]);
+    expect(result.current.error).toBeNull();
   });
 });

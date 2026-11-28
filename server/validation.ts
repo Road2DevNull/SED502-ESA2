@@ -1,157 +1,182 @@
-import type { CoachGrade, GuessRequest } from './types.ts';
+import type { Feedback, HistoryEntry, RoundGuess, RoundInput } from './types.ts';
 
-const ALLOWED_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export const MAX_CANVAS_IMAGE_LENGTH = 900_000;
+export const MAX_ROUND_IMAGE_LENGTH = 3_000_000;
+export const MAX_HISTORY_ENTRIES = 12;
+export const MAX_GUESS_LENGTH = 100;
+export const MAX_EXPLANATION_LENGTH = 500;
+export const MAX_ROUND_WORD_LENGTH = 100;
+export const MAX_ROUND_GUESSES = 100;
 
-export type ImageMimeType = (typeof ALLOWED_IMAGE_MIME_TYPES)[number];
-
-export type ValidDrawing =
-{
-  isValid: true;
-  mimeType: ImageMimeType;
-  data: string;
-};
-
-export type InvalidDrawing =
-{
-  isValid: false;
-  error: string;
-};
-
-export type DrawingValidation = ValidDrawing | InvalidDrawing;
-
-// Decoded size limit for the drawing; the JSON body limit in index.ts leaves room for base64 overhead.
-const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
-
-const DATA_URL_PATTERN = /^data:(image\/[a-z]+);base64,((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)$/;
-
-const MIN_COACH_GRADE = 1;
-const MAX_COACH_GRADE = 6;
-
-const MISSING_DRAWING_MESSAGE = 'Die Anfrage braucht das Feld "drawing" mit der Zeichnung.';
-const INVALID_DRAWING_MESSAGE = 'Die Zeichnung muss ein PNG, JPEG oder WebP als Base64-Data-URL sein.';
-const TOO_LARGE_DRAWING_MESSAGE = 'Die Zeichnung ist zu groß (maximal 2 MB).';
+const CANVAS_IMAGE_PATTERN = /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/=]+$/;
+const ROUND_IMAGE_PATTERN = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/;
+const FEEDBACK_VALUES: readonly string[] = ['close', 'wrong', 'accepted'];
 
 /*
 *****************************************************************************
-*                             validateGuessBody                             *
+*                                  isRecord                                 *
 * ------------------------------------------------------------------------- *
-* Checks the request body of POST /api/guess before it reaches Gemini.      *
-* Returns: A valid drawing with its MIME type and base64 data, or an        *
-* invalid result with a German message that is safe to send to the client.  *
-*****************************************************************************
-*/
-export function validateGuessBody(body: unknown): DrawingValidation
-{
-  if (!isGuessRequest(body))
-  {
-    return { isValid: false, error: MISSING_DRAWING_MESSAGE };
-  }
-
-  const match = DATA_URL_PATTERN.exec(body.drawing);
-
-  if (!match)
-  {
-    return { isValid: false, error: INVALID_DRAWING_MESSAGE };
-  }
-
-  const [, mimeType, data] = match;
-
-  if (!isImageMimeType(mimeType) || data.length === 0)
-  {
-    return { isValid: false, error: INVALID_DRAWING_MESSAGE };
-  }
-
-  if (Buffer.byteLength(data, 'base64') > MAX_IMAGE_BYTES)
-  {
-    return { isValid: false, error: TOO_LARGE_DRAWING_MESSAGE };
-  }
-
-  return { isValid: true, mimeType, data };
-}
-
-/*
-*****************************************************************************
-*                            validateCoachBody                              *
-* ------------------------------------------------------------------------- *
-* Checks the request body of POST /api/coach; the coach takes the same      *
-* drawing as the guess endpoint.                                            *
-* Returns: The same result as validateGuessBody.                            *
-*****************************************************************************
-*/
-export function validateCoachBody(body: unknown): DrawingValidation
-{
-  return validateGuessBody(body);
-}
-
-/*
-*****************************************************************************
-*                              parseCoachGrade                              *
-* ------------------------------------------------------------------------- *
-* Parses the coach's JSON text and rejects anything outside the schema.     *
-* Returns: The grade with strengths and tips, or null when the text is not  *
-* JSON, the grade is not an integer from 1 to 6, or the fields are invalid. *
-*****************************************************************************
-*/
-export function parseCoachGrade(text: string): CoachGrade | null
-{
-  let parsed: unknown;
-
-  try
-  {
-    parsed = JSON.parse(text);
-  }
-  catch
-  {
-    return null;
-  }
-
-  if (!isRecord(parsed)) return null;
-
-  const { grade, strengths, tips } = parsed;
-
-  if (typeof grade !== 'number' || !Number.isInteger(grade) || grade < MIN_COACH_GRADE || grade > MAX_COACH_GRADE) return null;
-  if (typeof strengths !== 'string') return null;
-  if (!Array.isArray(tips) || !tips.every((tip) => typeof tip === 'string' && tip.trim().length > 0)) return null;
-
-  return { grade, strengths, tips };
-}
-
-/*
-*****************************************************************************
-*                                isRecord                                   *
-* ------------------------------------------------------------------------- *
-* Tells whether an unknown value is a plain object that can hold fields.    *
-* Returns: True for plain objects so their properties can be read safely.   *
+* Checks whether an unknown value is a non-null object.                     *
+* Returns: True or false so callers can read properties after narrowing.    *
 *****************************************************************************
 */
 export function isRecord(value: unknown): value is Record<string, unknown>
 {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return typeof value === 'object' && value !== null;
 }
 
 /*
 *****************************************************************************
-*                              isGuessRequest                               *
+*                                 isFeedback                                *
 * ------------------------------------------------------------------------- *
-* Checks that the body has a string field named drawing.                    *
-* Returns: True when the body has the expected shape, so its drawing can be *
-* read as a string.                                                         *
+* Checks whether a value is one of the known feedback markers.              *
+* Returns: True or false so the value can be narrowed to Feedback.          *
 *****************************************************************************
 */
-function isGuessRequest(body: unknown): body is GuessRequest
+function isFeedback(value: unknown): value is Feedback
 {
-  return isRecord(body) && typeof body.drawing === 'string';
+  return typeof value === 'string' && FEEDBACK_VALUES.includes(value);
 }
 
 /*
 *****************************************************************************
-*                              isImageMimeType                              *
+*                           parseOptionalFeedback                           *
 * ------------------------------------------------------------------------- *
-* Checks whether a value is one of the image types the app accepts.         *
-* Returns: True for PNG, JPEG and WebP so the value can be used as a type.  *
+* Reads the optional feedback marker of a guess entry.                      *
+* Returns: The feedback, undefined when none was sent, or null when the     *
+* value is not a known marker.                                              *
 *****************************************************************************
 */
-function isImageMimeType(value: unknown): value is ImageMimeType
+function parseOptionalFeedback(value: unknown): Feedback | undefined | null
 {
-  return ALLOWED_IMAGE_MIME_TYPES.some((allowed) => allowed === value);
+  if (value === undefined) return undefined;
+
+  return isFeedback(value) ? value : null;
+}
+
+/*
+*****************************************************************************
+*                           isValidCanvasImage                              *
+* ------------------------------------------------------------------------- *
+* Checks whether a value is a size-limited PNG or JPEG data URL.            *
+* Returns: True or false so the route handler can reject invalid images.    *
+*****************************************************************************
+*/
+export function isValidCanvasImage(value: unknown): value is string
+{
+  return typeof value === 'string'
+    && value.length <= MAX_CANVAS_IMAGE_LENGTH
+    && CANVAS_IMAGE_PATTERN.test(value);
+}
+
+/*
+*****************************************************************************
+*                               parseHistory                                *
+* ------------------------------------------------------------------------- *
+* Validates the earlier guesses that the client sends with a new request.   *
+* Returns: The validated history, an empty list when none was sent, or null *
+* when the payload is invalid.                                              *
+*****************************************************************************
+*/
+export function parseHistory(value: unknown): HistoryEntry[] | null
+{
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > MAX_HISTORY_ENTRIES) return null;
+
+  const history: HistoryEntry[] = [];
+
+  for (const item of value)
+  {
+    if (!isRecord(item) || typeof item.guess !== 'string') return null;
+
+    const { guess } = item;
+    const feedback = parseOptionalFeedback(item.feedback);
+
+    if (guess.length > MAX_GUESS_LENGTH || feedback === null) return null;
+
+    history.push(feedback === undefined ? { guess } : { guess, feedback });
+  }
+
+  return history;
+}
+
+/*
+*****************************************************************************
+*                              parseRoundGuesses                            *
+* ------------------------------------------------------------------------- *
+* Validates the guesses of a finished round before they are stored.         *
+* Returns: The validated guesses or null when one entry is invalid.         *
+*****************************************************************************
+*/
+function parseRoundGuesses(value: unknown): RoundGuess[] | null
+{
+  if (!Array.isArray(value) || value.length > MAX_ROUND_GUESSES) return null;
+
+  const guesses: RoundGuess[] = [];
+
+  for (const item of value)
+  {
+    if (!isRecord(item)) return null;
+
+    const { guess, explanation, feedback } = item;
+
+    if (typeof guess !== 'string' || guess.length > MAX_GUESS_LENGTH) return null;
+    if (typeof explanation !== 'string' || explanation.length > MAX_EXPLANATION_LENGTH) return null;
+
+    const parsedFeedback = parseOptionalFeedback(feedback);
+
+    if (parsedFeedback === null) return null;
+
+    guesses.push(
+      parsedFeedback === undefined
+        ? { guess, explanation }
+        : { guess, explanation, feedback: parsedFeedback },
+    );
+  }
+
+  return guesses;
+}
+
+/*
+*****************************************************************************
+*                              parseRoundInput                              *
+* ------------------------------------------------------------------------- *
+* Validates the body of POST /api/rounds before anything is written.        *
+* Returns: The validated round or null when the body is invalid.            *
+*****************************************************************************
+*/
+export function parseRoundInput(value: unknown): RoundInput | null
+{
+  if (!isRecord(value)) return null;
+
+  const { word, image, startedAt, solved } = value;
+
+  if (typeof word !== 'string') return null;
+
+  const trimmedWord = word.trim();
+
+  if (!trimmedWord || trimmedWord.length > MAX_ROUND_WORD_LENGTH) return null;
+
+  const hasValidImage = image === undefined || image === null
+    || (typeof image === 'string'
+      && image.length <= MAX_ROUND_IMAGE_LENGTH
+      && ROUND_IMAGE_PATTERN.test(image));
+
+  if (!hasValidImage) return null;
+
+  const guesses = parseRoundGuesses(value.guesses);
+
+  if (!guesses) return null;
+
+  const validStartedAt = typeof startedAt === 'string' && !Number.isNaN(Date.parse(startedAt))
+    ? startedAt
+    : null;
+
+  return {
+    word: trimmedWord,
+    image: typeof image === 'string' ? image : null,
+    guesses,
+    startedAt: validStartedAt,
+    solved: solved === true,
+  };
 }
