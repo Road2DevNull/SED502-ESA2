@@ -1,0 +1,53 @@
+.coach-panel h4
+{
+  margin: 18px 0 6px;
+  font-size: 15px;
+  color: #e4a8ff;
+}
+
+.coach-panel p
+{
+  color: #e2d5ea;
+  line-height: 1.5;
+}
+
+.coach-grade
+{
+  font-size: 18px;
+  margin: 12px 0;
+}
+
+.coach-grade strong
+{
+  display: inline-block;
+  min-width: 40px;
+  padding: 4px 10px;
+  border-radius: 10px;
+  background: #2a1d38;
+  border: 1px solid #483452;
+  color: #f6edff;
+}
+
+.coach-tips
+{
+  margin: 0 0 16px;
+  padding-left: 20px;
+  color: #e2d5ea;
+  line-height: 1.5;
+}
+
+.coach-stream
+{
+  white-space: pre-wrap;
+  background: #12091d;
+  border: 1px solid #382547;
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin: 0 0 12px;
+  color: #e2d5ea;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  max-height: 260px;
+  overflow-y: auto;
+}

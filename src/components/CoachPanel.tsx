@@ -1,5 +1,6 @@
 import { cleanTips, gradeLabel } from '../coachText';
 import type { CoachState } from '../types';
+import './CoachPanel.css';
 
 export interface CoachPanelProps
 {
