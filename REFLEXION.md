@@ -30,8 +30,10 @@ Die Aufgabenbereiche waren zwischen uns aufgeteilt und die Arbeit ist in Commits
 
 | Person | Änderungen |
 |---|---|
-| **KaCey Jay** | Ursprüngliche Anwendung (Zeichenfläche, Gemini-Raten, Feedback, Rundenverlauf, Express-Backend), externe REST-API für Wortinfos, KI-Coach-Endpunkt und Prompt, `.env.example`, Lint und QA. |
-| **Road2DevNull** | Hook-Extraktion (`useGuesser`, `useRounds`, `useWordPicker`, `useCoachGrade`), Ordnerstruktur (`components/`, `pages/`, `hooks/`), React-Router-Navigation, Bot Ross Paint Academy (Mausmalen und Bewertungspanel), README und Repository-Aufräumen. |
+| **KaCey Jay** | `useGuesser` und Ordnerstruktur; React Router, Verlauf und Wortauswahl; Zeichenfläche der Akademie; Ratepanel, Layout und spätere Überarbeitung der Anwendung. |
+| **Road2DevNull** | Projektgrundgerüst; Express-Backend und Gemini-Rateendpunkt; Wortinfos; deutsche Texte und Fehlerzuordnung; Coach-Endpunkt und Bewertungspanel; README und Reflexion. |
+
+Eine Übersicht der einzelnen Commits mit Datum und Inhalt steht in der [README](./README.md#commit-übersicht).
 
 ## Was nehmen wir für das nächste Projekt mit?
 
