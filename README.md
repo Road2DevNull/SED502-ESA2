@@ -103,12 +103,6 @@ npm run dev
 - Abgeschlossene Runden werden lokal als JSON-Dateien und Bilder gespeichert.
 - Lokale Daten und Umgebungsdateien dürfen nicht in Git committet werden.
 
-## 📌 Projektstatus
-
-**In Arbeit**
-
-pAIn-t ist ein experimentelles Projekt zu interaktivem KI-Spiel, visueller Erkennung und Mensch-KI-Feedback.
-
 ## 👥 Aufgabenverteilung
 
 Die Gruppe besteht aus zwei Personen. Die folgende Übersicht fasst die Beiträge anhand der Commit-Historie zusammen; spätere Änderungen können von beiden Personen weiterbearbeitet worden sein.
@@ -147,8 +141,8 @@ Stand: 02.12.2026. Datum und Uhrzeit entsprechen den Autorendaten der Commits (M
 |---|---|---|
 | Google Gemini API (Laufzeit) | Erkennt Zeichnungen und rät auf der Rateseite. Das Modell wird über `GEMINI_MODEL` gesetzt. | Funktioniert. Vermutungen erscheinen live während einer Runde. |
 | Google Gemini API (Akademie-Coach) | Bewertet Bilder der Akademie und liefert Note, Stärken und Tipps. | Funktioniert. Ende-zu-Ende gegen den echten Endpunkt `/api/coach` geprüft. Antwort wird als NDJSON gestreamt. |
-| GitHub Copilot (Entwicklungsassistent) | Half bei der Umstrukturierung von `App.tsx` in Hooks, Seiten und Komponenten, bei ESLint-Fehlern und bei Browsertests. | Jede KI-unterstützte Änderung wurde geprüft mit `npm run lint`, `npm run build` und manuellen Browsertests. |
+| GitHub Copilot (Entwicklungsassistent) mit Copilot Fusion Auto-Modell-Selektion | Half bei der Umstrukturierung von `App.tsx` in Hooks, Seiten und Komponenten, bei ESLint-Fehlern und bei Browsertests. | Jede KI-unterstützte Änderung wurde geprüft mit `npm run lint`, `npm run build` und manuellen Browsertests. |
 
 ## 📄 Lizenz
 
-Noch keine Lizenz festgelegt.
+Dieses Projekt ist unter der [GNU GPL v3 oder später](./LICENSE) lizenziert.
